@@ -1,10 +1,9 @@
-"""传输层装配：请求 DTO 解析 → 业务边界（chains）→ 结果映射（responses）。
+"""传输层装配：app 工厂 + 中间件 + 生命周期。路由壳在 ``controller/``，
+业务边界在 ``service/``。
 
-本模块只做传输职责。禁止直呼仓储实例、禁止 try/except 包裹业务调用、
-禁止触碰 SQL——框架已把业务异常收敛进 ``ChainResult``，再包一层即边界破坏
-（本仓库 AGENTS.md 边界红线 1/2/8，由 tests 的源码守卫钉住）。
-业务约束（如年龄下限、重名）不写在这里，那是 DTO 之后链内 validate / process 的事。
-
+本模块与 controller/ 只做传输职责：禁止直呼仓储实例、禁止 try/except 包裹
+业务调用、禁止触碰 SQL——框架已把业务异常收敛进 ``ChainResult``（本仓库
+AGENTS.md 边界红线 1/2/8，由 tests 的源码守卫钉住）。
 ``create_app(repo)`` 是 app 工厂：仓储显式传入，测试用独立数据库隔离；
 模块级 ``app`` 绑定默认仓储，供 ``uvicorn app.main:app`` 使用。
 """
@@ -17,23 +16,13 @@ from contextlib import asynccontextmanager
 
 import uvicorn
 from fastapi import FastAPI
-from fastapi.responses import JSONResponse
-from pydantic import BaseModel
 
-from app.chains import delete_user, find_user, register_user
+from app.controller.user import build_user_controller
 from app.logging_config import configure_logging
 from app.repo import UserRepository
-from app.responses import creation_result, deletion_result, query_result
 from app.tracing import TRACE_HEADER, begin_trace
 
 configure_logging()
-
-
-class UserCreateRequest(BaseModel):
-    """传输层 DTO：只描述请求长什么样，不承载业务约束。"""
-
-    username: str
-    age: int
 
 
 def create_app(repo: UserRepository) -> FastAPI:
@@ -53,21 +42,7 @@ def create_app(repo: UserRepository) -> FastAPI:
         response.headers[TRACE_HEADER] = trace_id
         return response
 
-    @web.post("/users")
-    def create_user(req: UserCreateRequest):
-        status, body = creation_result(register_user(repo, req.username, req.age))
-        return JSONResponse(status_code=status, content=body)
-
-    @web.get("/users/{user_id}")
-    def get_user(user_id: int):
-        status, body = query_result(find_user(repo, user_id), user_id)
-        return JSONResponse(status_code=status, content=body)
-
-    @web.delete("/users/{user_id}")
-    def remove_user(user_id: int):
-        status, body = deletion_result(delete_user(repo, user_id), user_id)
-        return JSONResponse(status_code=status, content=body)
-
+    web.include_router(build_user_controller(repo))
     return web
 
 

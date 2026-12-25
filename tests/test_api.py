@@ -16,11 +16,11 @@ from sqlalchemy import Integer, String
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Mapped, mapped_column
 
-from app.chains import delete_user, find_user, register_user
+from app.controller.user import creation_result, deletion_result, query_result
 from app.logging_config import LOG_PATH
 from app.main import create_app
 from app.repo import BaseRepository, ModelBase, UserRepository
-from app.responses import creation_result, deletion_result, query_result
+from app.service import delete_user, find_user, register_user
 from app.tracing import TRACE_HEADER
 from app.models import User
 
@@ -51,7 +51,7 @@ class _RepoTestCase(unittest.TestCase):
 
 
 class ChainBoundaryTest(_RepoTestCase):
-    """chains.py 是唯一业务入口：成败都以 ChainResult 表达，不外抛异常。"""
+    """service/ 是唯一业务入口：成败都以 ChainResult 表达，不外抛异常。"""
 
     def test_register_user_success_saves_and_assigns_id(self):
         result = register_user(self.repo, "张三", 20)
@@ -145,14 +145,14 @@ class ChainBoundaryTest(_RepoTestCase):
         self.assertEqual(1, len(self.repo))
 
     def test_success_outcome_is_logged_at_info(self):
-        with self.assertLogs("app.chains", level="INFO") as captured:
+        with self.assertLogs("app.service", level="INFO") as captured:
             result = register_user(self.repo, "张三", 20)
 
         self.assertTrue(result.is_success, result.error_message)
         self.assertTrue(any("链路结束" in message and "success=True" in message for message in captured.output))
 
     def test_failure_outcome_is_logged_at_warning_with_verbatim_error(self):
-        with self.assertLogs("app.chains", level="WARNING") as captured:
+        with self.assertLogs("app.service", level="WARNING") as captured:
             register_user(self.repo, "李四", 17)
 
         self.assertTrue(

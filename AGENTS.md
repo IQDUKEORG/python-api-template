@@ -19,16 +19,17 @@ executable spec、诚实文档、注释只写 WHY。
 
 以下语义已被测试钉住。要改语义：先改测试、说明理由、经维护者确认，否则禁止。
 
-1. **业务入口只经链边界**：路由 handler 禁止直呼仓储实例或业务函数，一切业务
-   操作经 `app/chains.py` 的入口函数组链执行，以 `ChainResult` 交还传输层。
+1. **业务入口只经链边界**：控制器 handler 禁止直呼仓储实例或业务函数，一切业务
+   操作经 `app/service/` 包的入口函数组链执行，以 `ChainResult` 交还传输层。
    钉住：`BoundaryGuardTest.test_route_handlers_stay_on_chain_boundary`。
-2. **业务异常不进传输层**：框架已把步骤异常收敛进结果对象，路由禁止 try/except
-   包裹业务调用——再包一层即边界破坏，也违反框架规范 2.5（为不可能发生的场景
-   写防御代码）。钉住：`BoundaryGuardTest.test_route_handlers_stay_on_chain_boundary`。
+2. **业务异常不进传输层**：框架已把步骤异常收敛进结果对象，控制器禁止
+   try/except 包裹业务调用——再包一层即边界破坏，也违反框架规范 2.5（为不可能
+   发生的场景写防御代码）。
+   钉住：`BoundaryGuardTest.test_route_handlers_stay_on_chain_boundary`。
 3. **失败映射单向透传**：`!is_success` → 400 + `error_message` 原文；禁止翻译、
    改写、拼接错误口径（框架 5.3 对齐）。钉住：responses 与路由行为用例。
-4. **查询缺失如实 None**：读操作未命中 → 成功结果 `data=None`，由 `responses.py`
-   转译 404；禁止把「未找到」记为链路错误（框架 1.8 对齐）。
+4. **查询缺失如实 None**：读操作未命中 → 成功结果 `data=None`，由控制器内的
+   映射纯函数转译 404；禁止把「未找到」记为链路错误（框架 1.8 对齐）。
    钉住：`find_user` 行为用例。
 5. **useTransaction 非真事务**：真实事务边界写在仓储 `save()` / action 内部；
    文档与注释不得宣称框架提供自动回滚（框架 1.7 对齐）。
@@ -36,18 +37,21 @@ executable spec、诚实文档、注释只写 WHY。
 6. **一请求一链一实例**：执行器一次性、非线程安全，入口函数每次调用新建链，
    禁止模块级共享执行器实例（框架红线 6 对齐）。
    钉住：`BoundaryGuardTest.test_chains_build_executor_per_call`。
-7. **业务核心零传输依赖**：`app/chains.py` / `models.py` / `responses.py` /
-   `tracing.py` / `logging_config.py` 只依赖标准库 + `chain_executor`；
-   `app/repo/` 包作为持久层额外允许 sqlalchemy 与数据库驱动（可选 extras，
-   懒加载）；fastapi / pydantic / uvicorn / httpx / httpx2 只准出现在
-   `main.py` 与 `tests/`。
+6. **一请求一链一实例**：执行器一次性、非线程安全，入口函数每次调用新建链，
+   禁止模块级共享执行器实例（框架红线 6 对齐）。
+   钉住：`BoundaryGuardTest.test_chains_build_executor_per_call`。
+7. **业务核心零传输依赖**：`app/service/` 包 / `models.py` / `tracing.py` /
+   `logging_config.py` / `repo/` 包只依赖标准库 + `chain_executor`（`repo/`
+   作为持久层额外允许 sqlalchemy 与数据库驱动，可选 extras、懒加载）；
+   fastapi / pydantic / uvicorn / httpx / httpx2 只准出现在 `main.py`、
+   `controller/` 与 `tests/`。
    钉住：`BoundaryGuardTest.test_business_core_imports_no_transport_stack`
    与 `test_sql_stays_in_repository`。
 8. **持久层只住在仓储包**：数据库驱动、ORM（sqlalchemy）、SQL 语句只准出现在
    `app/repo/` 包内；chains / models / responses / logging_config / tracing /
-   main 不得触碰——换数据库或换 ORM 时只动仓储包，边界与映射不动。领域模型
-   （`models.User`）禁止改为 ORM 模型，仓储包内声明的 ORM 模型（如 `UserRow`）
-   与之互转。
+   main / controller 不得触碰——换数据库或换 ORM 时只动仓储包，边界与映射
+   不动。领域模型（`models.User`）禁止改为 ORM 模型，仓储包内声明的 ORM 模型
+   （如 `UserRow`）与之互转。
    钉住：`BoundaryGuardTest.test_sql_stays_in_repository`。
 9. **每请求必有 trace id，只关联不分支**：入口中间件从 `X-Trace-Id` 取 id
    （如实透传、截断到 64 字符，缺省生成）并注入响应头；业务链路日志经
@@ -56,10 +60,14 @@ executable spec、诚实文档、注释只写 WHY。
 
 ## 2. 分层职责
 
-- `main.py` 传输层：请求 DTO 解析、app 工厂装配、调边界、映射结果。
+- `main.py` 装配层：app 工厂、追踪中间件、生命周期、include_router。
   不含业务规则、不含 SQL。
-- `chains.py` 业务边界：唯一的业务入口；构造领域模型、编排步骤、注册服务，
-  并在此统一落链路结果日志（口径见 5.4）。
+- `controller/` 控制器包：路由壳 + 传输 DTO + `ChainResult` → (状态码, 响应体)
+  的映射纯函数（可在无 HTTP 环境下单测）。不含业务规则、不含 SQL、
+  不 try/except 业务调用。
+- `service/` 业务边界包：唯一的业务入口；构造领域模型、编排步骤、注册服务，
+  链路结果日志经 `base.finish_chain` 统一落盘（口径见 5.3）。
+  新实体在 `<entity>.py` 声明链入口并回 `__init__.py` 导出。
 - `logging_config.py` 日志装配：控制台 + 滚动文件，级别由 `APP_LOG_LEVEL` 控制。
 - `tracing.py` 追踪上下文：ContextVar 保存每请求 trace id，logging 过滤器注入
   日志字段；业务步骤需外呼透传时可读 `current_trace_id()`，但不做业务分支。
@@ -69,8 +77,6 @@ executable spec、诚实文档、注释只写 WHY。
   时显式报错），公共出口经 `__init__.py` re-export；ORM 模型是仓储私有细节、
   与领域模型互转；驱动可选 extras + 懒加载。
   Engine 连接池 + 每操作短会话；无迁移框架（建表幂等，生产接 Alembic）。
-- `responses.py` 结果映射：`ChainResult` → (状态码, 响应体) 的纯函数，
-  不 import 任何 Web 框架，可在无 HTTP 环境下单测。
 - 状态码口径：200/201 业务成功（查询/创建）；400 业务链失败（`error_message`
   原文）；404 查询未命中（业务如实 `None` 后在此转译）；422 请求不合法
   （FastAPI DTO 解析失败，请求未进业务边界）。
@@ -104,8 +110,9 @@ executable spec、诚实文档、注释只写 WHY。
 2. 错误信息口径透传：业务失败的 message 原文进入 HTTP 响应，不加前缀、不改写。
 3. 链路结果日志口径：成功 INFO、失败 WARNING（error_message 原文入日志）；
    每步明细仅 DEBUG。
-4. 新业务操作按三步落地：`chains.py` 入口函数（组链）→ `responses.py` 映射 →
-   `main.py` 路由，并按第 1 节补对应测试。
+4. 新业务操作按三步落地：`service/<entity>.py` 入口函数（组链）→
+   `controller/<entity>.py` 映射与路由（工厂由 `main.py` 装配），
+   并按第 1 节补对应测试。
 
 ## 6. 与框架仓库的关系
 
