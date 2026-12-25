@@ -9,14 +9,17 @@ import os
 import tempfile
 import unittest
 import uuid
+from dataclasses import dataclass
 
 from fastapi.testclient import TestClient
+from sqlalchemy import Integer, String
 from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import Mapped, mapped_column
 
 from app.chains import delete_user, find_user, register_user
 from app.logging_config import LOG_PATH
 from app.main import create_app
-from app.repo import UserRepository
+from app.repo import BaseRepository, ModelBase, UserRepository
 from app.responses import creation_result, deletion_result, query_result
 from app.tracing import TRACE_HEADER
 from app.models import User
@@ -269,6 +272,64 @@ class BackendSelectionTest(unittest.TestCase):
             UserRepository(backend="mysql")
         with self.assertRaises(ValueError):
             UserRepository(backend="postgresql")
+
+
+# ---- 通用仓储基类的 executable spec：现场定义第二个实体，继承即得全套 CRUD ----
+
+
+@dataclass
+class Note:
+    id: int
+    body: str
+
+
+class NoteRow(ModelBase):
+    __tablename__ = "notes"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    body: Mapped[str] = mapped_column(String(255), nullable=False)
+
+
+class NoteRepository(BaseRepository[NoteRow, Note]):
+    _row_cls = NoteRow
+
+    def _to_row(self, note: Note) -> NoteRow:
+        return NoteRow(body=note.body)
+
+    def _to_domain(self, row: NoteRow) -> Note:
+        return Note(id=row.id, body=row.body)
+
+
+class GenericRepositoryTest(unittest.TestCase):
+    """新实体只需继承：BaseRepository 的通用契约由一个非 User 实体验证。"""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)  # LIFO：最后才跑
+        self.db_path = os.path.join(tmp.name, "test.db")
+        self.repo = NoteRepository(backend="sqlite", db_path=self.db_path)
+        # 连接必须先关再删目录：Windows 上文件被占用时 TemporaryDirectory 删不掉
+        self.addCleanup(self.repo.close)
+
+    def test_new_entity_inherits_full_crud(self):
+        note = self.repo.save(Note(id=0, body="第一条"))
+
+        self.assertEqual(1, note.id)  # 自增 id 回填
+        self.assertEqual(1, len(self.repo))
+        found = self.repo.find(note.id)
+        self.assertEqual("第一条", found.body)
+
+    def test_generic_delete_and_missing_are_honest(self):
+        self.repo.save(Note(id=0, body="待删"))
+        self.repo.delete(1)
+
+        self.assertEqual(0, len(self.repo))
+        self.assertIsNone(self.repo.find(1))  # 未命中如实 None，不造假对象
+
+    def test_missing_row_cls_declaration_fails_at_class_definition(self):
+        with self.assertRaises(TypeError):
+
+            class BrokenRepository(BaseRepository[NoteRow, Note]):
+                pass  # 漏声明 _row_cls：类定义时显式报错，不拖到运行期
 
 
 class TraceCorrelationTest(_RepoTestCase):

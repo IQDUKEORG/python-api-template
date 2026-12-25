@@ -4,10 +4,13 @@ ORM 是仓储的私有实现细节：领域模型 ``models.User``（纯 dataclas
 SQLAlchemy，chains / responses 零改动；``UserRow``（声明式模型）只活在本
 文件，进出仓储时与领域模型互转（红线 8：持久层细节不出仓储）。
 
+通用基类 ``BaseRepository`` 承接连接装配、真实事务边界与按主键 CRUD；
+新增实体 = 继承 ``ModelBase`` 声明 ORM 模型 + 继承 ``BaseRepository`` 实现
+``_to_row`` / ``_to_domain`` 两个转换函数，实体特有查询写在子类。
+
 三后端：SQLite（标准库驱动，默认）、MySQL（PyMySQL）、PostgreSQL（psycopg）。
 驱动缺装时给出带安装指引的错误（框架规范 2.1 可选依赖 + 懒加载范式）；
-占位符、自增 id 回填、utf8mb4/InnoDB 等方言差异由 SQLAlchemy 吸收——
-换数据库只动这里。
+方言差异由 SQLAlchemy 吸收——换数据库只动这里。
 
 真实事务边界显式写（commit / rollback）：框架的 use_transaction 只负责把
 异常转成链路失败，不提供回滚（框架规范 1.7）。并发模型是 Engine 连接池 +
@@ -18,8 +21,9 @@ from __future__ import annotations
 
 import importlib
 import os
+from abc import ABC, abstractmethod
 from contextlib import contextmanager
-from typing import Iterator, Optional
+from typing import ClassVar, Generic, Iterator, Optional, TypeVar
 
 from sqlalchemy import BigInteger, Integer, String, URL, create_engine, func, select
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column
@@ -39,11 +43,11 @@ def _require_driver(module: str, hint: str) -> None:
         raise RuntimeError(f"需要数据库驱动：{hint}") from ex
 
 
-class _Base(DeclarativeBase):
-    pass
+class ModelBase(DeclarativeBase):
+    """所有 ORM 模型的共同基类：共享一份 metadata，create_all 一次建全部表。"""
 
 
-class UserRow(_Base):
+class UserRow(ModelBase):
     """users 表的声明式模型：仓储私有的持久化形状，与领域模型分离。"""
 
     __tablename__ = "users"
@@ -60,11 +64,26 @@ class UserRow(_Base):
     age: Mapped[int] = mapped_column(Integer, nullable=False)
 
 
-def _to_domain(row: UserRow) -> User:
-    return User(id=row.id, username=row.username, age=row.age)
+RowT = TypeVar("RowT", bound=ModelBase)
+DomainT = TypeVar("DomainT")
 
 
-class UserRepository:
+class BaseRepository(ABC, Generic[RowT, DomainT]):
+    """通用仓储基类：连接装配、真实事务边界、按主键 CRUD。
+
+    子类只需三件事：声明 ``_row_cls``、实现 ``_to_row`` / ``_to_domain`` 两个
+    转换函数；实体特有查询（如按用户名查重）写在子类。领域模型约定带自增
+    ``id`` 属性（模板的表主键统一命名为 id），``save`` 据此回填。
+    """
+
+    _row_cls: ClassVar[type]
+
+    def __init_subclass__(cls, **kwargs) -> None:
+        super().__init_subclass__(**kwargs)
+        if not getattr(cls, "_row_cls", None):
+            # 漏声明在类定义时显式失败，好过运行到 session.get(None) 才炸
+            raise TypeError(f"{cls.__name__} 未声明 _row_cls")
+
     def __init__(
         self,
         backend: str = "sqlite",
@@ -100,7 +119,7 @@ class UserRepository:
 
         self._engine = create_engine(url, **kwargs)
         # 模板从简：建表幂等，无迁移框架；生产接 Alembic
-        _Base.metadata.create_all(self._engine)
+        ModelBase.metadata.create_all(self._engine)
 
     @contextmanager
     def _transaction(self) -> Iterator[Session]:
@@ -121,35 +140,54 @@ class UserRepository:
         finally:
             session.close()
 
-    def save(self, user: User) -> User:
+    def save(self, domain: DomainT) -> DomainT:
         with self._transaction() as session:
-            row = UserRow(username=user.username, age=user.age)
+            row = self._to_row(domain)
             session.add(row)
         # 提交后自增 id 已回填；expire_on_commit=False 使 close 后仍可读
-        user.id = row.id
-        return user
+        domain.id = row.id
+        return domain
 
-    def delete(self, user_id: int) -> None:
+    def delete(self, entity_id: int) -> None:
         with self._transaction() as session:
-            row = session.get(UserRow, user_id)
+            row = session.get(self._row_cls, entity_id)
             if row is not None:
                 session.delete(row)
 
-    def find(self, user_id: int) -> Optional[User]:
+    def find(self, entity_id: int) -> Optional[DomainT]:
         with Session(self._engine) as session:
-            row = session.get(UserRow, user_id)
+            row = session.get(self._row_cls, entity_id)
         # 每次查询构造新领域对象：仓储外交出的实例与持久化状态天然解耦
-        return _to_domain(row) if row else None
-
-    def exists_username(self, username: str) -> bool:
-        stmt = select(UserRow.id).where(UserRow.username == username).limit(1)
-        with Session(self._engine) as session:
-            return session.scalar(stmt) is not None
+        return self._to_domain(row) if row else None
 
     def __len__(self) -> int:
-        stmt = select(func.count()).select_from(UserRow)
+        stmt = select(func.count()).select_from(self._row_cls)
         with Session(self._engine) as session:
             return session.scalar(stmt) or 0
 
     def close(self) -> None:
         self._engine.dispose()
+
+    @abstractmethod
+    def _to_row(self, domain: DomainT) -> RowT:
+        """领域模型 → ORM 行（不含自增主键）。"""
+
+    @abstractmethod
+    def _to_domain(self, row: RowT) -> DomainT:
+        """ORM 行 → 领域模型（每次新对象，与持久化状态解耦）。"""
+
+
+class UserRepository(BaseRepository[UserRow, User]):
+    _row_cls = UserRow
+
+    def _to_row(self, user: User) -> UserRow:
+        return UserRow(username=user.username, age=user.age)
+
+    def _to_domain(self, row: UserRow) -> User:
+        return User(id=row.id, username=row.username, age=row.age)
+
+    def exists_username(self, username: str) -> bool:
+        # 实体特有查询写在子类：基类只承接与具体字段无关的通用读写
+        stmt = select(UserRow.username).where(UserRow.username == username).limit(1)
+        with Session(self._engine) as session:
+            return session.scalar(stmt) is not None

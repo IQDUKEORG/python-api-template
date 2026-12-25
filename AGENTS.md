@@ -62,8 +62,9 @@ executable spec、诚实文档、注释只写 WHY。
 - `tracing.py` 追踪上下文：ContextVar 保存每请求 trace id，logging 过滤器注入
   日志字段；业务步骤需外呼透传时可读 `current_trace_id()`，但不做业务分支。
 - `repo.py` 仓储：数据存取 + 真实事务边界所在（显式 commit / rollback）。
-  SQLAlchemy ORM（三后端共用一份实现，方言差异由其吸收），ORM 模型
-  `UserRow` 是仓储私有细节、与领域模型 `User` 互转；驱动可选 extras + 懒加载。
+  通用基类 `BaseRepository` 承接连接装配、事务边界与按主键 CRUD，新实体继承
+  即得（漏声明 `_row_cls` 在类定义时显式报错）；ORM 模型 `UserRow` 是仓储私有
+  细节、与领域模型 `User` 互转；驱动可选 extras + 懒加载。
   Engine 连接池 + 每操作短会话；无迁移框架（建表幂等，生产接 Alembic）。
 - `responses.py` 结果映射：`ChainResult` → (状态码, 响应体) 的纯函数，
   不 import 任何 Web 框架，可在无 HTTP 环境下单测。

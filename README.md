@@ -80,7 +80,8 @@ APP_LOG_LEVEL=DEBUG uvicorn app.main:app --reload   # DEBUG 可看每步链路�
 | 触发条件 | 动作 |
 |----------|------|
 | 业务域增多，chains.py 拥挤 | 拆 `chains/` 包按域分文件，入口函数模式不变；守卫扫描清单同步加文件 |
-| 仓储出现第二个真实实现 | 才引入 `typing.Protocol` 抽象；此前测试的 `_ExplodingRepo` 已证明 duck-type 接缝可用 |
+| 新增表 / 实体 | 继承 `repo.BaseRepository`：ORM 模型继承 `ModelBase`，实现 `_to_row` / `_to_domain` 两个转换；实体特有查询写在子类（参考 `exists_username`）。连接、事务、按主键 CRUD 全部白拿 |
+| 整个仓储换实现（换存储介质） | 才引入 `typing.Protocol` 抽象；测试的 `_ExplodingRepo` 已证明 duck-type 接缝可用 |
 | 出现非 HTTP 调用方（定时任务 / CLI / 队列消费者） | 直接调 `chains.py` 入口函数拿 `ChainResult`，复用全部边界纪律；映射按需独立于 HTTP 写 |
 | 单笔业务要写多个仓储 | 真实事务边界显式上移到 chains 层：开事务后把连接/会话经 `with_service` 注入各仓储操作（框架的 useTransaction 仍不是真事务） |
 
@@ -126,7 +127,7 @@ curl http://127.0.0.1:8000/users/1
 PYTHONPATH=. python -m unittest discover -s tests -v
 ```
 
-29 个用例：行为用例（链边界 / 映射 / 路由 / 持久化 / 日志口径 / 追踪关联 / 后端选择）+ 源码守卫（边界红线）。
+32 个用例：行为用例（链边界 / 映射 / 路由 / 持久化 / 日志口径 / 追踪关联 / 后端选择 / 通用仓储）+ 源码守卫（边界红线）。
 
 ## 日志
 
