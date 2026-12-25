@@ -18,7 +18,8 @@ from __future__ import annotations
 
 import importlib
 import os
-from typing import Optional
+from contextlib import contextmanager
+from typing import Iterator, Optional
 
 from sqlalchemy import BigInteger, Integer, String, URL, create_engine, func, select
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column
@@ -101,33 +102,38 @@ class UserRepository:
         # 模板从简：建表幂等，无迁移框架；生产接 Alembic
         _Base.metadata.create_all(self._engine)
 
-    def save(self, user: User) -> User:
+    @contextmanager
+    def _transaction(self) -> Iterator[Session]:
+        """真实事务边界的唯一实现：写操作统一经此，成功提交、异常回滚再上抛
+        （交给 use_transaction 转成链路失败）。
+
+        显式 commit / rollback 而非依赖 ``with Session`` 的隐式语义，是三后端
+        可移植契约，也是本仓储对框架 1.7 的正面回答。expire_on_commit=False：
+        提交不使实例过期，close 后仍可读回自增 id，省一次刷新 SELECT。
+        """
         session = Session(self._engine, expire_on_commit=False)
         try:
-            row = UserRow(username=user.username, age=user.age)
-            session.add(row)
-            # 真实事务边界：异常走 rollback，成功后自增 id 已在 flush 时回填
+            yield session
             session.commit()
-            user.id = row.id
         except Exception:
             session.rollback()
-            raise  # 交给 use_transaction 转成链路失败
+            raise
         finally:
             session.close()
+
+    def save(self, user: User) -> User:
+        with self._transaction() as session:
+            row = UserRow(username=user.username, age=user.age)
+            session.add(row)
+        # 提交后自增 id 已回填；expire_on_commit=False 使 close 后仍可读
+        user.id = row.id
         return user
 
     def delete(self, user_id: int) -> None:
-        session = Session(self._engine, expire_on_commit=False)
-        try:
+        with self._transaction() as session:
             row = session.get(UserRow, user_id)
             if row is not None:
                 session.delete(row)
-                session.commit()
-        except Exception:
-            session.rollback()
-            raise  # 交给 use_transaction 转成链路失败
-        finally:
-            session.close()
 
     def find(self, user_id: int) -> Optional[User]:
         with Session(self._engine) as session:
