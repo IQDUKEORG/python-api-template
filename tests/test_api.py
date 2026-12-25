@@ -9,13 +9,16 @@ import os
 import sqlite3
 import tempfile
 import unittest
+import uuid
 
 from fastapi.testclient import TestClient
 
 from app.chains import find_user, register_user
+from app.logging_config import LOG_PATH
 from app.main import create_app
 from app.repo import UserRepository
 from app.responses import creation_result, query_result
+from app.tracing import TRACE_HEADER
 from app.models import User
 
 
@@ -207,6 +210,45 @@ class RouteApiTest(_RepoTestCase):
 
         self.assertEqual(422, response.status_code)
         self.assertEqual(before, len(self.repo))  # 请求没进业务边界，什么都没创建
+
+
+class TraceCorrelationTest(_RepoTestCase):
+    """红线 9：每请求必有 trace id，响应头回传，业务日志自动携带同一 id。"""
+
+    def setUp(self):
+        super().setUp()
+        self.client = TestClient(create_app(self.repo))
+
+    def test_every_response_carries_trace_id(self):
+        incoming = "test-trace-" + uuid.uuid4().hex[:8]
+
+        # 客户端带了 id：如实透传
+        echoed = self.client.post(
+            "/users", json={"username": "张三", "age": 20}, headers={TRACE_HEADER: incoming}
+        )
+        self.assertEqual(201, echoed.status_code)
+        self.assertEqual(incoming, echoed.headers[TRACE_HEADER])
+
+        # 没带 id：生成非空
+        generated = self.client.get("/users/1")
+        self.assertTrue(generated.headers.get(TRACE_HEADER))
+
+    def test_trace_id_correlates_business_logs(self):
+        trace_id = "test-trace-" + uuid.uuid4().hex[:8]
+        register_user(self.repo, "张三", 20)  # 先占位，制造重名失败
+
+        response = self.client.post(
+            "/users", json={"username": "张三", "age": 20}, headers={TRACE_HEADER: trace_id}
+        )
+        self.assertEqual(400, response.status_code)
+
+        with open(LOG_PATH, encoding="utf-8") as log_file:
+            lines = [line for line in log_file if trace_id in line]
+        self.assertTrue(lines, "该 trace id 没有出现在日志文件里")
+        self.assertTrue(
+            any("链路失败" in line and "username 已存在：张三" in line for line in lines),
+            f"trace id 没有关联到失败链路日志：{lines}",
+        )
 
 
 if __name__ == "__main__":

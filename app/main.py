@@ -23,6 +23,7 @@ from app.chains import find_user, register_user
 from app.logging_config import configure_logging
 from app.repo import UserRepository
 from app.responses import creation_result, query_result
+from app.tracing import TRACE_HEADER, begin_trace
 
 configure_logging()
 
@@ -41,6 +42,15 @@ def create_app(repo: UserRepository) -> FastAPI:
         repo.close()  # uvicorn 关停时收尾，不留悬挂连接
 
     web = FastAPI(title="chain-executor python api template", lifespan=lifespan)
+
+    @web.middleware("http")
+    async def trace_middleware(request, call_next):
+        # 每请求一个 trace id：客户端带了就如实透传，没带就生成；响应头回传同一 id，
+        # 业务链路日志经 logging 过滤器自动携带（见 app/tracing.py）
+        trace_id = begin_trace(request.headers.get(TRACE_HEADER, ""))
+        response = await call_next(request)
+        response.headers[TRACE_HEADER] = trace_id
+        return response
 
     @web.post("/users")
     def create_user(req: UserCreateRequest):

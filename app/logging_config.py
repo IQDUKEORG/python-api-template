@@ -11,8 +11,11 @@ import logging
 import os
 from logging.handlers import RotatingFileHandler
 
+from .tracing import TraceIdFilter
+
 _LOG_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "logs")
-_FORMAT = "%(asctime)s [%(levelname)s] %(name)s: %(message)s"
+LOG_PATH = os.path.join(_LOG_DIR, "app.log")  # 导出给测试做端到端断言
+_FORMAT = "%(asctime)s [%(levelname)s] [%(trace_id)s] %(name)s: %(message)s"
 
 
 def configure_logging() -> None:
@@ -28,10 +31,13 @@ def configure_logging() -> None:
     formatter = logging.Formatter(_FORMAT)
     console = logging.StreamHandler()
     console.setFormatter(formatter)
-    file_handler = RotatingFileHandler(
-        os.path.join(_LOG_DIR, "app.log"), maxBytes=1_000_000, backupCount=5, encoding="utf-8"
-    )
+    file_handler = RotatingFileHandler(LOG_PATH, maxBytes=1_000_000, backupCount=5, encoding="utf-8")
     file_handler.setFormatter(formatter)
+
+    # trace id 字段来自过滤器：挂 handler 才能覆盖所有子 logger 的记录（见 tracing.py）
+    trace_filter = TraceIdFilter()
+    console.addFilter(trace_filter)
+    file_handler.addFilter(trace_filter)
 
     app_logger.addHandler(console)
     app_logger.addHandler(file_handler)

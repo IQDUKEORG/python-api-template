@@ -35,6 +35,7 @@ app/
 ├── chains.py         业务边界（只依赖标准库 + chain_executor；链路结果日志在此统一落盘）
 ├── models.py         领域模型
 ├── logging_config.py 日志装配（控制台 + 滚动文件，级别由 APP_LOG_LEVEL 控制）
+├── tracing.py        追踪上下文（每请求 trace id，贯穿业务链路日志与响应头）
 ├── repo.py           仓储（标准库 SQLite，真实事务边界在 save() 内部）
 └── responses.py      ChainResult → HTTP 映射（纯函数，无 Web 框架依赖）
 tests/
@@ -79,7 +80,7 @@ curl http://127.0.0.1:8000/users/1
 PYTHONPATH=. python -m unittest discover -s tests -v
 ```
 
-20 个用例：行为用例（链边界 / 映射 / 路由 / 持久化 / 日志口径）+ 源码守卫（边界红线）。
+22 个用例：行为用例（链边界 / 映射 / 路由 / 持久化 / 日志口径 / 追踪关联）+ 源码守卫（边界红线）。
 
 ## 日志
 
@@ -94,6 +95,23 @@ PYTHONPATH=. python -m unittest discover -s tests -v
 
 uvicorn 的访问日志只进控制台；文件留档的是业务侧记录。`logs/` 与 `data/`
 （SQLite 数据文件）均不入库。
+
+### 链路追踪
+
+每请求自动携带 trace id（`app/tracing.py`，纯标准库）：入口中间件从
+`X-Trace-Id` 头取 id——客户端带了就如实透传（截断到 64 字符），没带就生成
+32 位十六进制；响应头原样回传，业务链路日志经 logging 过滤器自动携带同一 id。
+客户端报障时，拿响应头里的 id 就能检索出该请求的全部链路日志：
+
+```text
+2026-12-25 16:45:57,489 [INFO] [3f9c2a7e4b1d4e6f8a2c5d7e9b0f1a3c] app.chains: 链路结束 success=True elapsed=6ms
+2026-12-25 16:45:57,495 [WARNING] [5d1e8f2a9c3b4d5e6f7a8b9c0d1e2f3a] app.chains: 链路失败 elapsed=0ms error=username 已存在：张三
+```
+
+trace id 存在 ContextVar 里，随任务上下文传播到线程池里的同步路由——业务代码
+零改动即可被关联；步骤内如需向下游外呼透传，可读 `current_trace_id()`，但
+trace id 只做关联，禁止参与业务分支（红线 9）。生产接 OpenTelemetry 时，
+`tracing.py` 退化为 traceparent 解析适配层。
 
 ## 状态码口径
 

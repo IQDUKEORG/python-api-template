@@ -41,9 +41,13 @@ executable spec、诚实文档、注释只写 WHY。
    httpx / httpx2 只准出现在 `main.py` 与 `tests/`。
    钉住：`BoundaryGuardTest.test_business_core_imports_no_transport_stack`。
 8. **SQL 只住在仓储**：sqlite3 等数据库驱动与 SQL 语句只准出现在 `repo.py`；
-   chains / models / responses / logging_config / main 不得触碰——换数据库时
-   只动仓储层，边界与映射不动。
+   chains / models / responses / logging_config / tracing / main 不得触碰——
+   换数据库时只动仓储层，边界与映射不动。
    钉住：`BoundaryGuardTest.test_sql_stays_in_repository`。
+9. **每请求必有 trace id，只关联不分支**：入口中间件从 `X-Trace-Id` 取 id
+   （如实透传、截断到 64 字符，缺省生成）并注入响应头；业务链路日志经
+   logging 过滤器自动携带同一 id。trace id 禁止参与业务行为分支。
+   钉住：`TraceCorrelationTest`。
 
 ## 2. 分层职责
 
@@ -52,6 +56,8 @@ executable spec、诚实文档、注释只写 WHY。
 - `chains.py` 业务边界：唯一的业务入口；构造领域模型、编排步骤、注册服务，
   并在此统一落链路结果日志（口径见 5.4）。
 - `logging_config.py` 日志装配：控制台 + 滚动文件，级别由 `APP_LOG_LEVEL` 控制。
+- `tracing.py` 追踪上下文：ContextVar 保存每请求 trace id，logging 过滤器注入
+  日志字段；业务步骤需外呼透传时可读 `current_trace_id()`，但不做业务分支。
 - `repo.py` 仓储：数据存取 + 真实事务边界所在（``with conn`` 提交/回滚）。
   模板用 SQLite（标准库，零第三方依赖）单连接 + 锁；生产高并发/多副本换
   连接池或每请求会话，仍自带真实事务边界。

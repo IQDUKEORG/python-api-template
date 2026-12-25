@@ -61,7 +61,7 @@ class BoundaryGuardTest(unittest.TestCase):
                 )
 
     def test_business_core_imports_no_transport_stack(self):
-        scanned = ("chains.py", "models.py", "repo.py", "responses.py", "logging_config.py")
+        scanned = ("chains.py", "models.py", "repo.py", "responses.py", "logging_config.py", "tracing.py")
         for name in scanned:
             modules = set()
             for node in ast.walk(ast.parse(_app_source(name))):
@@ -92,7 +92,7 @@ class BoundaryGuardTest(unittest.TestCase):
 
     def test_sql_stays_in_repository(self):
         # 红线 8：数据库驱动只准 repo.py 触碰——换数据库时只动仓储，边界与映射不动
-        for name in ("chains.py", "models.py", "responses.py", "logging_config.py", "main.py"):
+        for name in ("chains.py", "models.py", "responses.py", "logging_config.py", "tracing.py", "main.py"):
             modules = set()
             for node in ast.walk(ast.parse(_app_source(name))):
                 if isinstance(node, ast.Import):
