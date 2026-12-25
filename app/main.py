@@ -1,5 +1,6 @@
 """传输层装配：app 工厂 + 中间件 + 生命周期。路由壳在 ``controller/``，
-业务边界在 ``service/``。
+业务边界在 ``service/``；应用级数据库句柄 ``Database`` 也在这里装配一次，
+全部仓储共享（新增实体的仓储经 ``XRepository(DB)`` 复用连接，不再重复装配）。
 
 本模块与 controller/ 只做传输职责：禁止直呼仓储实例、禁止 try/except 包裹
 业务调用、禁止触碰 SQL——框架已把业务异常收敛进 ``ChainResult``（本仓库
@@ -18,18 +19,18 @@ from fastapi import FastAPI
 
 from app.controller.user import build_user_controller
 from app.logging_config import configure_logging
-from app.repo import UserRepository
+from app.repo import Database, UserRepository
 from app.tracing import TRACE_HEADER, begin_trace
 
 configure_logging()
 
 
-def create_app(repo: UserRepository) -> FastAPI:
+def create_app(db: Database) -> FastAPI:
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
-        repo.init()   # 启动期 schema 引导：幂等建表；生产接 Alembic 的替换点
+        db.init()   # 启动期 schema 引导：一次建全所有实体表；生产接 Alembic 的替换点
         yield
-        repo.close()  # 关停收尾，不留悬挂连接
+        db.close()  # 关停收尾，不留悬挂连接
 
     web = FastAPI(title="chain-executor python api template", lifespan=lifespan)
 
@@ -42,11 +43,13 @@ def create_app(repo: UserRepository) -> FastAPI:
         response.headers[TRACE_HEADER] = trace_id
         return response
 
-    web.include_router(build_user_controller(repo))
+    # 新实体在这里追加一行：web.include_router(build_order_controller(OrderRepository(db)))
+    web.include_router(build_user_controller(UserRepository(db)))
     return web
 
 
-REPO = UserRepository(
+# 连接配置全进程只在 Database 装配一次；新实体的仓储经 XRepository(DB) 复用同一句柄
+DB = Database(
     backend=os.environ.get("APP_DB_BACKEND", "sqlite"),
     db_path=os.environ.get("APP_DB_PATH", os.path.join("data", "app.db")),
     host=os.environ.get("APP_DB_HOST", "127.0.0.1"),
@@ -55,7 +58,7 @@ REPO = UserRepository(
     password=os.environ.get("APP_DB_PASSWORD", ""),
     database=os.environ.get("APP_DB_NAME", ""),
 )
-app = create_app(REPO)
+app = create_app(DB)
 
 if __name__ == "__main__":
     uvicorn.run(app, host="127.0.0.1", port=8000)

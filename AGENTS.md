@@ -60,9 +60,10 @@ executable spec、诚实文档、注释只写 WHY。
 
 ## 2. 分层职责
 
-- `main.py` 装配层：app 工厂、追踪中间件、include_router；lifespan 承担
-  生命周期两端——启动经 `repo.init()` 引导 schema、关停 `repo.close()`。
-  不含业务规则、不含 SQL；导入零副作用（建表/连库不发生在 import）。
+- `main.py` 装配层：app 工厂、追踪中间件、include_router；装配应用级
+  `Database`（连接配置全进程只在此读一次 env），lifespan 承担生命周期两端——
+  启动 `db.init()` 引导 schema、关停 `db.close()`。不含业务规则、不含 SQL；
+  导入零副作用（建表/连库不发生在 import）。
 - `controller/` 控制器包：路由壳 + 传输 DTO + `ChainResult` → (状态码, 响应体)
   的映射纯函数（可在无 HTTP 环境下单测）。不含业务规则、不含 SQL、
   不 try/except 业务调用。
@@ -73,13 +74,14 @@ executable spec、诚实文档、注释只写 WHY。
 - `tracing.py` 追踪上下文：ContextVar 保存每请求 trace id，logging 过滤器注入
   日志字段；业务步骤需外呼透传时可读 `current_trace_id()`，但不做业务分支。
 - `repo/` 仓储包：数据存取 + 真实事务边界所在（显式 commit / rollback）。
-  通用基类 `BaseRepository`（`base.py`）承接连接装配、事务边界与按主键 CRUD，
-  新实体在 `<entity>.py` 声明 ORM 模型与子类即得（漏声明 `_row_cls` 在类定义
-  时显式报错），公共出口经 `__init__.py` re-export；ORM 模型是仓储私有细节、
-  与领域模型互转；驱动可选 extras + 懒加载。
-  Engine 连接池 + 每操作短会话；构造零副作用（引擎惰性、目录/建表推迟到
-  `init()`），schema 由 lifespan 启动引导，无迁移框架（生产接 Alembic 替换
-  `init()`）。
+  应用级 `Database`（`base.py`）：一个进程一个 Engine，全部仓储共享——仓储经
+  `BaseRepository(db)` 认句柄，不持有连接配置。通用基类 `BaseRepository`
+  （`base.py`）承接事务边界与按主键 CRUD，新实体在 `<entity>.py` 声明 ORM
+  模型与子类即得（漏声明 `_row_cls` 在类定义时显式报错），公共出口经
+  `__init__.py` re-export；ORM 模型是仓储私有细节、与领域模型互转；驱动可选
+  extras + 懒加载。每操作短会话；schema 由 lifespan 启动经 `db.init()` 引导，
+  构造零副作用（引擎惰性、目录/建表推迟到 init），无迁移框架（生产接
+  Alembic 替换 `Database.init()`）。
 - 状态码口径：200/201 业务成功（查询/创建）；400 业务链失败（`error_message`
   原文）；404 查询未命中（业务如实 `None` 后在此转译）；422 请求不合法
   （FastAPI DTO 解析失败，请求未进业务边界）。

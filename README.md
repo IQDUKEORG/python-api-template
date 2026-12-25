@@ -92,7 +92,7 @@ APP_LOG_LEVEL=DEBUG uvicorn app.main:app --reload   # DEBUG 可看每步链路�
 | 触发条件 | 动作 |
 |----------|------|
 | 业务域增多 | 三层各建同名实体文件：`service/<entity>.py`、`controller/<entity>.py`、`repo/<entity>.py`，并在各 `__init__.py` / `main.py` 导出装配——结构天然按域生长 |
-| 新增表 / 实体 | 在 `repo/<entity>.py` 声明 ORM 模型（继承 `ModelBase`）与 `BaseRepository` 子类（`_to_row` / `_to_domain` 两个转换），回到 `repo/__init__.py` 导出；实体特有查询写在子类（参考 `exists_username`）。连接、事务、按主键 CRUD 全部白拿 |
+| 新增表 / 实体 | 在 `repo/<entity>.py` 声明 ORM 模型（继承 `ModelBase`）与 `BaseRepository` 子类（`_to_row` / `_to_domain` 两个转换），回 `repo/__init__.py` 导出；`service/<entity>.py` 链入口、`controller/<entity>.py` 路由工厂；最后在 `main.create_app` 追加一行 `web.include_router(build_x_controller(XRepository(db)))`——连接经共享的 `db` 句柄自动复用 |
 | 整个仓储换实现（换存储介质） | 才引入 `typing.Protocol` 抽象；测试的 `_ExplodingRepo` 已证明 duck-type 接缝可用 |
 | 出现非 HTTP 调用方（定时任务 / CLI / 队列消费者） | 直接调 `service` 包入口函数拿 `ChainResult`，复用全部边界纪律；映射按需独立于 HTTP 写 |
 | 单笔业务要写多个仓储 | 真实事务边界显式上移到 service 层：开事务后把连接/会话经 `with_service` 注入各仓储操作（框架的 useTransaction 仍不是真事务） |
@@ -194,9 +194,10 @@ trace id 只做关联，禁止参与业务分支（红线 9）。生产接 OpenT
   凭据）——已验证的是后端选择与参数校验的显式报错、驱动可安装性（PyMySQL /
   psycopg）；事务语义按 SQLAlchemy 方言文档实现。接入生产前请对目标服务端先
   跑一遍注册/查询冒烟。
-- **仓储取舍**：Engine 连接池 + 每操作短会话；导入零副作用——构造只装配配置，
-  sqlite 目录与建表推迟到 `repo.init()`，由 lifespan 启动引导（幂等）；
-  无迁移框架（生产接 Alembic 替换 `init()`）；未定制断连重试策略。
+- **仓储取舍**：应用级 `Database`（一进程一个 Engine，连接配置只在 main 装配
+  一次，全部仓储共享）+ 每操作短会话；导入零副作用——构造只装配配置，
+  sqlite 目录与建表推迟到 `db.init()`，由 lifespan 启动引导（幂等）；
+  无迁移框架（生产接 Alembic 替换 `Database.init()`）；未定制断连重试策略。
   换数据库 / 换 ORM 只动 `repo/` 包（守卫钉住持久层细节不出仓储包）。
 - **`chain-executor` 的安装以 `../python/` 仓库为准**。本模板依赖它但未锁定具体版本。
 - **本模板未发布 PyPI**，仅作为工作区内的参考实现 / 起步模板。

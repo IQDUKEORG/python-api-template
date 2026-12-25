@@ -6,7 +6,7 @@
 ``BaseRepository`` 子类，并回到本文件导出。
 """
 
-from .base import BaseRepository, ModelBase
+from .base import BaseRepository, Database, ModelBase
 from .user import UserRepository
 
-__all__ = ["BaseRepository", "ModelBase", "UserRepository"]
+__all__ = ["BaseRepository", "Database", "ModelBase", "UserRepository"]

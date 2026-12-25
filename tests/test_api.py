@@ -19,7 +19,7 @@ from sqlalchemy.orm import Mapped, mapped_column
 from app.controller.user import creation_result, deletion_result, query_result
 from app.logging_config import LOG_PATH
 from app.main import create_app
-from app.repo import BaseRepository, ModelBase, UserRepository
+from app.repo import BaseRepository, Database, ModelBase, UserRepository
 from app.service import delete_user, find_user, register_user
 from app.tracing import TRACE_HEADER
 from app.models import User
@@ -45,10 +45,12 @@ class _RepoTestCase(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)  # LIFO：最后才跑
         self.db_path = os.path.join(tmp.name, "test.db")
-        self.repo = UserRepository(backend="sqlite", db_path=self.db_path)
-        self.repo.init()  # 单测不经 lifespan，显式引导 schema（幂等）
+        # 一个 Database 句柄供全部仓储共享；init 显式引导 schema（单测不经 lifespan）
+        self.db = Database(backend="sqlite", db_path=self.db_path)
+        self.repo = UserRepository(self.db)
+        self.db.init()
         # 连接必须先关再删目录：Windows 上文件被占用时 TemporaryDirectory 删不掉
-        self.addCleanup(self.repo.close)
+        self.addCleanup(self.db.close)
 
 
 class ChainBoundaryTest(_RepoTestCase):
@@ -126,15 +128,18 @@ class ChainBoundaryTest(_RepoTestCase):
         result = register_user(self.repo, "张三", 20)
         self.assertTrue(result.is_success, result.error_message)
         user_id = result.data.id
-        self.repo.close()
+        self.db.close()
 
-        reopened = UserRepository(backend="sqlite", db_path=self.db_path)
+        # 新开一个 Database 句柄（模拟进程重启）：数据在库里，不在句柄里
+        reopened_db = Database(backend="sqlite", db_path=self.db_path)
+        self.addCleanup(reopened_db.close)
+        reopened_db.init()
+        reopened = UserRepository(reopened_db)
 
         self.assertEqual(1, len(reopened))
         found = find_user(reopened, user_id)
         self.assertTrue(found.is_success, found.error_message)
         self.assertEqual("张三", found.data.username)
-        reopened.close()
 
     def test_database_unique_constraint_rejects_duplicate_save(self):
         # UNIQUE 是重名检查之后的最后一道防线：并发/绕过边界写入也不产生脏数据
@@ -216,7 +221,7 @@ class RouteApiTest(_RepoTestCase):
     def setUp(self):
         super().setUp()
         # with 进入才触发 lifespan：启动建表、关停收尾——顺带把 lifespan 路径纳入测试
-        client_cm = TestClient(create_app(self.repo))
+        client_cm = TestClient(create_app(self.db))
         self.addCleanup(client_cm.__exit__, None, None, None)
         self.client = client_cm.__enter__()
 
@@ -269,13 +274,13 @@ class BackendSelectionTest(unittest.TestCase):
 
     def test_unknown_backend_fails_explicitly(self):
         with self.assertRaises(ValueError):
-            UserRepository(backend="oracle")
+            Database(backend="oracle")
 
     def test_network_backends_require_database_name(self):
         with self.assertRaises(ValueError):
-            UserRepository(backend="mysql")
+            Database(backend="mysql")
         with self.assertRaises(ValueError):
-            UserRepository(backend="postgresql")
+            Database(backend="postgresql")
 
 
 # ---- 通用仓储基类的 executable spec：现场定义第二个实体，继承即得全套 CRUD ----
@@ -310,10 +315,11 @@ class GenericRepositoryTest(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)  # LIFO：最后才跑
         self.db_path = os.path.join(tmp.name, "test.db")
-        self.repo = NoteRepository(backend="sqlite", db_path=self.db_path)
-        self.repo.init()  # 单测不经 lifespan，显式引导 schema（幂等）
+        self.db = Database(backend="sqlite", db_path=self.db_path)
+        self.repo = NoteRepository(self.db)
+        self.db.init()
         # 连接必须先关再删目录：Windows 上文件被占用时 TemporaryDirectory 删不掉
-        self.addCleanup(self.repo.close)
+        self.addCleanup(self.db.close)
 
     def test_new_entity_inherits_full_crud(self):
         note = self.repo.save(Note(id=0, body="第一条"))
@@ -342,7 +348,7 @@ class TraceCorrelationTest(_RepoTestCase):
 
     def setUp(self):
         super().setUp()
-        client_cm = TestClient(create_app(self.repo))
+        client_cm = TestClient(create_app(self.db))
         self.addCleanup(client_cm.__exit__, None, None, None)
         self.client = client_cm.__enter__()
 
