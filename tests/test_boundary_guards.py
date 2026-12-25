@@ -61,7 +61,8 @@ class BoundaryGuardTest(unittest.TestCase):
                 )
 
     def test_business_core_imports_no_transport_stack(self):
-        for name in ("chains.py", "models.py", "repo.py", "responses.py"):
+        scanned = ("chains.py", "models.py", "repo.py", "responses.py", "logging_config.py")
+        for name in scanned:
             modules = set()
             for node in ast.walk(ast.parse(_app_source(name))):
                 if isinstance(node, ast.Import):
@@ -87,6 +88,21 @@ class BoundaryGuardTest(unittest.TestCase):
             self.assertFalse(
                 is_executor_instance,
                 "chains.py 出现模块级执行器实例——执行器一次性、非线程安全（红线 6），必须每次调用新建",
+            )
+
+    def test_sql_stays_in_repository(self):
+        # 红线 8：数据库驱动只准 repo.py 触碰——换数据库时只动仓储，边界与映射不动
+        for name in ("chains.py", "models.py", "responses.py", "logging_config.py", "main.py"):
+            modules = set()
+            for node in ast.walk(ast.parse(_app_source(name))):
+                if isinstance(node, ast.Import):
+                    modules.update(alias.name.split(".")[0] for alias in node.names)
+                elif isinstance(node, ast.ImportFrom) and node.module and node.level == 0:
+                    modules.add(node.module.split(".")[0])
+            self.assertNotIn(
+                "sqlite3",
+                modules,
+                f"{name} 触碰了数据库驱动（红线 8：SQL 只住在 repo.py）",
             )
 
 

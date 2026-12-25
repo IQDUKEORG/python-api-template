@@ -1,18 +1,22 @@
-"""边界行为测试：链边界、结果映射、HTTP 路由。
+"""边界行为测试：链边界、结果映射、HTTP 路由、持久化与日志。
 
 配套的源码守卫（结构纪律）在 test_boundary_guards.py。
 """
 
 from __future__ import annotations
 
+import os
+import sqlite3
+import tempfile
 import unittest
 
 from fastapi.testclient import TestClient
 
 from app.chains import find_user, register_user
-from app.main import REPO, app
+from app.main import create_app
 from app.repo import UserRepository
 from app.responses import creation_result, query_result
+from app.models import User
 
 
 class _ExplodingRepo:
@@ -28,41 +32,48 @@ class _ExplodingRepo:
         raise RuntimeError("数据库连接失败")
 
 
-class ChainBoundaryTest(unittest.TestCase):
+class _RepoTestCase(unittest.TestCase):
+    """每个测试独享临时数据库，互不污染、与运行数据隔离。"""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)  # LIFO：最后才跑
+        self.db_path = os.path.join(tmp.name, "test.db")
+        self.repo = UserRepository(self.db_path)
+        # 连接必须先关再删目录：Windows 上文件被占用时 TemporaryDirectory 删不掉
+        self.addCleanup(self.repo.close)
+
+
+class ChainBoundaryTest(_RepoTestCase):
     """chains.py 是唯一业务入口：成败都以 ChainResult 表达，不外抛异常。"""
 
     def test_register_user_success_saves_and_assigns_id(self):
-        repo = UserRepository()
-
-        result = register_user(repo, "张三", 20)
+        result = register_user(self.repo, "张三", 20)
 
         self.assertTrue(result.is_success, result.error_message)
         self.assertEqual(1, result.data.id)
         self.assertEqual("张三", result.data.username)
-        self.assertEqual(1, len(repo))
+        self.assertEqual(1, len(self.repo))
         self.assertIn("UseTransaction", "\n".join(result.logs))
 
     def test_underage_registration_fails_and_short_circuits(self):
-        repo = UserRepository()
-
-        result = register_user(repo, "李四", 17)
+        result = register_user(self.repo, "李四", 17)
 
         self.assertFalse(result.is_success)
         self.assertEqual("age 年龄必须≥18", result.error_message)
         self.assertIsNone(result.data)
-        self.assertEqual(0, len(repo))  # 失败即短路：重名检查与落库都没跑
+        self.assertEqual(0, len(self.repo))  # 失败即短路：重名检查与落库都没跑
         self.assertNotIn("UseTransaction", "\n".join(result.logs))
 
     def test_duplicate_username_interrupts_with_verbatim_message(self):
-        repo = UserRepository()
-        register_user(repo, "张三", 20)
+        register_user(self.repo, "张三", 20)
 
-        result = register_user(repo, "张三", 20)
+        result = register_user(self.repo, "张三", 20)
 
         self.assertFalse(result.is_success)
         # CustomValidationException 的 message 原样进入结果（框架 5.3 口径）
         self.assertEqual("username 已存在：张三", result.error_message)
-        self.assertEqual(1, len(repo))  # 首个用户不受影响
+        self.assertEqual(1, len(self.repo))  # 首个用户不受影响
 
     def test_transaction_failure_converts_to_rollback_message(self):
         result = register_user(_ExplodingRepo(), "张三", 20)
@@ -73,27 +84,63 @@ class ChainBoundaryTest(unittest.TestCase):
 
     def test_find_missing_user_is_success_with_none_data(self):
         # 未命中不是链路错误：如实返回 data=None（框架 1.8），映射层再转 404
-        result = find_user(UserRepository(), 42)
+        result = find_user(self.repo, 42)
 
         self.assertTrue(result.is_success, result.error_message)
         self.assertIsNone(result.data)
 
     def test_find_existing_user_returns_user(self):
-        repo = UserRepository()
-        register_user(repo, "张三", 20)
+        register_user(self.repo, "张三", 20)
 
-        result = find_user(repo, 1)
+        result = find_user(self.repo, 1)
 
         self.assertTrue(result.is_success, result.error_message)
         self.assertEqual(1, result.data.id)
         self.assertEqual("张三", result.data.username)
 
+    def test_database_persists_across_repository_instances(self):
+        result = register_user(self.repo, "张三", 20)
+        self.assertTrue(result.is_success, result.error_message)
+        user_id = result.data.id
+        self.repo.close()
 
-class ResponseMappingTest(unittest.TestCase):
+        reopened = UserRepository(self.db_path)
+
+        self.assertEqual(1, len(reopened))
+        found = find_user(reopened, user_id)
+        self.assertTrue(found.is_success, found.error_message)
+        self.assertEqual("张三", found.data.username)
+        reopened.close()
+
+    def test_database_unique_constraint_rejects_duplicate_save(self):
+        # UNIQUE 是重名检查之后的最后一道防线：并发/绕过边界写入也不产生脏数据
+        self.repo.save(User(id=0, username="张三", age=20))
+
+        with self.assertRaises(sqlite3.IntegrityError):
+            self.repo.save(User(id=0, username="张三", age=20))
+        self.assertEqual(1, len(self.repo))
+
+    def test_success_outcome_is_logged_at_info(self):
+        with self.assertLogs("app.chains", level="INFO") as captured:
+            result = register_user(self.repo, "张三", 20)
+
+        self.assertTrue(result.is_success, result.error_message)
+        self.assertTrue(any("链路结束" in message and "success=True" in message for message in captured.output))
+
+    def test_failure_outcome_is_logged_at_warning_with_verbatim_error(self):
+        with self.assertLogs("app.chains", level="WARNING") as captured:
+            register_user(self.repo, "李四", 17)
+
+        self.assertTrue(
+            any("链路失败" in message and "age 年龄必须≥18" in message for message in captured.output)
+        )
+
+
+class ResponseMappingTest(_RepoTestCase):
     """ChainResult → (状态码, 响应体) 的映射口径。"""
 
     def test_creation_result_maps_success_to_201(self):
-        result = register_user(UserRepository(), "张三", 20)
+        result = register_user(self.repo, "张三", 20)
 
         status, body = creation_result(result)
 
@@ -101,16 +148,15 @@ class ResponseMappingTest(unittest.TestCase):
         self.assertEqual({"id": 1, "username": "张三", "age": 20}, body)
 
     def test_creation_result_maps_failure_to_400_with_verbatim_message(self):
-        repo = UserRepository()
-        register_user(repo, "张三", 20)
+        register_user(self.repo, "张三", 20)
 
-        status, body = creation_result(register_user(repo, "张三", 20))
+        status, body = creation_result(register_user(self.repo, "张三", 20))
 
         self.assertEqual(400, status)
         self.assertEqual({"error": "username 已存在：张三"}, body)
 
     def test_query_result_maps_missing_to_404(self):
-        status, body = query_result(find_user(UserRepository(), 42), 42)
+        status, body = query_result(find_user(self.repo, 42), 42)
 
         self.assertEqual(404, status)
         self.assertEqual({"error": "用户不存在：42"}, body)
@@ -124,42 +170,43 @@ class ResponseMappingTest(unittest.TestCase):
         self.assertEqual({"error": "事务回滚：数据库连接失败"}, body)
 
 
-class RouteApiTest(unittest.TestCase):
-    """路由只做传输：解析 DTO → 调边界 → 映射结果。"""
+class RouteApiTest(_RepoTestCase):
+    """路由只做传输：解析 DTO → 调边界 → 映射结果；app 工厂绑定独立仓储。"""
+
+    def setUp(self):
+        super().setUp()
+        self.client = TestClient(create_app(self.repo))
 
     def test_registration_api_flow(self):
-        client = TestClient(app)
-
-        created = client.post("/users", json={"username": "张三", "age": 20})
+        created = self.client.post("/users", json={"username": "张三", "age": 20})
         self.assertEqual(201, created.status_code, created.text)
         body = created.json()
         self.assertEqual("张三", body["username"])
         self.assertEqual(20, body["age"])
 
-        fetched = client.get(f"/users/{body['id']}")
+        fetched = self.client.get(f"/users/{body['id']}")
         self.assertEqual(200, fetched.status_code)
         self.assertEqual(body, fetched.json())
 
-        duplicate = client.post("/users", json={"username": "张三", "age": 20})
+        duplicate = self.client.post("/users", json={"username": "张三", "age": 20})
         self.assertEqual(400, duplicate.status_code)
         self.assertEqual({"error": "username 已存在：张三"}, duplicate.json())
 
-        underage = client.post("/users", json={"username": "李四", "age": 17})
+        underage = self.client.post("/users", json={"username": "李四", "age": 17})
         self.assertEqual(400, underage.status_code)
         self.assertEqual({"error": "age 年龄必须≥18"}, underage.json())
 
-        missing = client.get("/users/99999")
+        missing = self.client.get("/users/99999")
         self.assertEqual(404, missing.status_code)
         self.assertEqual({"error": "用户不存在：99999"}, missing.json())
 
     def test_invalid_body_is_422_without_entering_business_chain(self):
-        client = TestClient(app)
-        before = len(REPO)
+        before = len(self.repo)
 
-        response = client.post("/users", json={"age": 20})  # 缺 username，DTO 解析即拒
+        response = self.client.post("/users", json={"age": 20})  # 缺 username，DTO 解析即拒
 
         self.assertEqual(422, response.status_code)
-        self.assertEqual(before, len(REPO))  # 请求没进业务边界，什么都没创建
+        self.assertEqual(before, len(self.repo))  # 请求没进业务边界，什么都没创建
 
 
 if __name__ == "__main__":

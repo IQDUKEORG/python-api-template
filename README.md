@@ -18,7 +18,7 @@ app/main.py        传输层：DTO 解析。禁止业务规则、禁止直呼仓
 app/chains.py      业务边界：唯一的业务入口。构造领域模型，组链执行
         │  ChainExecutor: validate → process → use_transaction
         ▼
-app/repo.py        仓储：数据存取，真实事务边界写在 save() 内部
+app/repo.py        仓储：SQLite（标准库），真实事务边界写在 save() 内部的 with conn
         │
         ▼  ChainResult（is_success / error_message / data / logs）
 app/responses.py   结果映射：ChainResult → (状态码, 响应体) 的纯函数
@@ -31,13 +31,14 @@ app/responses.py   结果映射：ChainResult → (状态码, 响应体) 的纯�
 
 ```text
 app/
-├── main.py        传输层（唯一允许 import fastapi / pydantic / uvicorn 的模块）
-├── chains.py      业务边界（只依赖标准库 + chain_executor）
-├── models.py      领域模型
-├── repo.py        仓储（内存 dict，仅演示）
-└── responses.py   ChainResult → HTTP 映射（纯函数，无 Web 框架依赖）
+├── main.py           传输层（唯一允许 import fastapi / pydantic / uvicorn 的模块；app 工厂）
+├── chains.py         业务边界（只依赖标准库 + chain_executor；链路结果日志在此统一落盘）
+├── models.py         领域模型
+├── logging_config.py 日志装配（控制台 + 滚动文件，级别由 APP_LOG_LEVEL 控制）
+├── repo.py           仓储（标准库 SQLite，真实事务边界在 save() 内部）
+└── responses.py      ChainResult → HTTP 映射（纯函数，无 Web 框架依赖）
 tests/
-├── test_api.py             行为用例：链边界、映射、HTTP 路由
+├── test_api.py             行为用例：链边界、映射、路由、持久化、日志口径
 └── test_boundary_guards.py 源码守卫：钉住 AGENTS.md 的边界红线
 ```
 
@@ -58,6 +59,8 @@ pip install -e ../python -e ".[test]"
 uvicorn app.main:app --reload
 # 或
 python -m app.main
+
+APP_LOG_LEVEL=DEBUG uvicorn app.main:app --reload   # DEBUG 可看每步链路明细
 ```
 
 试一下：
@@ -76,7 +79,21 @@ curl http://127.0.0.1:8000/users/1
 PYTHONPATH=. python -m unittest discover -s tests -v
 ```
 
-15 个用例：行为用例（链边界 / 映射 / 路由）+ 源码守卫（边界红线）。
+20 个用例：行为用例（链边界 / 映射 / 路由 / 持久化 / 日志口径）+ 源码守卫（边界红线）。
+
+## 日志
+
+`logging_config.py` 在装配时配置一次：控制台 + `logs/app.log` 滚动文件（1MB × 5）。
+链路结果在 `chains.py` 边界统一落盘，路由层不重复打：
+
+| 级别 | 内容 |
+|------|------|
+| INFO | 链路结束：成功、耗时 |
+| WARNING | 链路失败：耗时 + `error_message` 原文 |
+| DEBUG | 每步链路明细（框架的全链路日志），`APP_LOG_LEVEL=DEBUG` 开启 |
+
+uvicorn 的访问日志只进控制台；文件留档的是业务侧记录。`logs/` 与 `data/`
+（SQLite 数据文件）均不入库。
 
 ## 状态码口径
 
@@ -89,13 +106,15 @@ PYTHONPATH=. python -m unittest discover -s tests -v
 
 ## 注意事项 / 限制（如实）
 
-- **useTransaction 不是真事务**。框架只负责把异常转成链路失败；真实事务边界必须写在
-  `repo.save()` / action 内部（`session.begin()` / `@transaction.atomic` 等）。
-  本模板的内存仓储没有回滚语义。
+- **useTransaction 不是真事务**。框架只负责把异常转成链路失败；真实事务边界写在
+  `repo.save()` 内部的 `with conn:`（异常回滚、成功提交）。模板当前是单条 INSERT，
+  事务的原子性价值在多语句写入场景兑现——那正是必须在仓储层写、框架给不了的东西。
 - **执行器非线程安全，一请求一链**。每个请求经 `chains.py` 入口新建执行器实例，
-  用完即弃；禁止模块级共享执行器（有源码守卫）。仓储内部的锁只守护演示实现的
-  并发字典访问，不改变执行器的这一限制。
-- **内存仓储仅演示**。重启即失，无持久化；真实部署替换为数据库实现并自带事务边界。
+  用完即弃；禁止模块级共享执行器（有源码守卫）。仓储的锁只守护共享连接的串行
+  访问，不改变执行器的这一限制。
+- **SQLite 仓储是模板取舍**：单连接 + 锁、无迁移框架（建表语句幂等）、默认落
+  `data/app.db`（相对启动目录）。生产高并发/多副本应换连接池或每请求会话并自带
+  事务边界；换数据库只动 `repo.py`（守卫钉住 SQL 不出仓储层）。
 - **`chain-executor` 的安装以 `../python/` 仓库为准**。本模板依赖它但未锁定具体版本。
 - **本模板未发布 PyPI**，仅作为工作区内的参考实现 / 起步模板。
 

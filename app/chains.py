@@ -23,14 +23,17 @@ _logger = logging.getLogger(__name__)
 
 
 def _finish(chain: ChainExecutor) -> ChainResult:
-    """统一执行与埋点：全链路日志在此一处落盘，路由层不接触执行细节。"""
+    """统一执行、落日志：链路结果在边界一处埋点，路由层不接触执行细节。
+
+    口径：成功 INFO、失败 WARNING（error_message 原文）；每步明细仅 DEBUG——
+    明细多行且含全链路日志，默认级别下不刷屏，调 APP_LOG_LEVEL=DEBUG 可审计。
+    """
     result = chain.execute()
-    _logger.debug(
-        "链路结束 success=%s elapsed=%sms\n%s",
-        result.is_success,
-        result.elapsed_ms,
-        "\n".join(result.logs),
-    )
+    if result.is_success:
+        _logger.info("链路结束 success=True elapsed=%sms", result.elapsed_ms)
+    else:
+        _logger.warning("链路失败 elapsed=%sms error=%s", result.elapsed_ms, result.error_message)
+    _logger.debug("链路明细\n%s", "\n".join(result.logs))
     return result
 
 

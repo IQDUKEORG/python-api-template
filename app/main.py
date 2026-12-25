@@ -1,12 +1,18 @@
 """传输层装配：请求 DTO 解析 → 业务边界（chains）→ 结果映射（responses）。
 
-本模块只做传输职责。禁止直呼仓储实例、禁止 try/except 包裹业务调用——
-框架已把业务异常收敛进 ``ChainResult``，再包一层即边界破坏
-（本仓库 AGENTS.md 边界红线 1/2，由 tests 的源码守卫钉住）。
+本模块只做传输职责。禁止直呼仓储实例、禁止 try/except 包裹业务调用、
+禁止触碰 SQL——框架已把业务异常收敛进 ``ChainResult``，再包一层即边界破坏
+（本仓库 AGENTS.md 边界红线 1/2/8，由 tests 的源码守卫钉住）。
 业务约束（如年龄下限、重名）不写在这里，那是 DTO 之后链内 validate / process 的事。
+
+``create_app(repo)`` 是 app 工厂：仓储显式传入，测试用独立数据库隔离；
+模块级 ``app`` 绑定默认仓储，供 ``uvicorn app.main:app`` 使用。
 """
 
 from __future__ import annotations
+
+import atexit
+from contextlib import asynccontextmanager
 
 import uvicorn
 from fastapi import FastAPI
@@ -14,13 +20,11 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
 from app.chains import find_user, register_user
+from app.logging_config import configure_logging
 from app.repo import UserRepository
 from app.responses import creation_result, query_result
 
-app = FastAPI(title="chain-executor python api template")
-
-# 演示用单例仓储；真实部署替换为容器 / 依赖注入，事务边界在其 save() 内部
-REPO = UserRepository()
+configure_logging()
 
 
 class UserCreateRequest(BaseModel):
@@ -30,17 +34,32 @@ class UserCreateRequest(BaseModel):
     age: int
 
 
-@app.post("/users")
-def create_user(req: UserCreateRequest):
-    status, body = creation_result(register_user(REPO, req.username, req.age))
-    return JSONResponse(status_code=status, content=body)
+def create_app(repo: UserRepository) -> FastAPI:
+    @asynccontextmanager
+    async def lifespan(_app: FastAPI):
+        yield
+        repo.close()  # uvicorn 关停时收尾，不留悬挂连接
+
+    web = FastAPI(title="chain-executor python api template", lifespan=lifespan)
+
+    @web.post("/users")
+    def create_user(req: UserCreateRequest):
+        status, body = creation_result(register_user(repo, req.username, req.age))
+        return JSONResponse(status_code=status, content=body)
+
+    @web.get("/users/{user_id}")
+    def get_user(user_id: int):
+        status, body = query_result(find_user(repo, user_id), user_id)
+        return JSONResponse(status_code=status, content=body)
+
+    return web
 
 
-@app.get("/users/{user_id}")
-def get_user(user_id: int):
-    status, body = query_result(find_user(REPO, user_id), user_id)
-    return JSONResponse(status_code=status, content=body)
-
+REPO = UserRepository()
+app = create_app(REPO)
+# 模块被非 uvicorn 方式导入（脚本 / 测试 / REPL）时也能收尾；close 幂等，
+# 与 lifespan 的关停收尾不冲突
+atexit.register(REPO.close)
 
 if __name__ == "__main__":
     uvicorn.run(app, host="127.0.0.1", port=8000)

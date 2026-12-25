@@ -40,13 +40,21 @@ executable spec、诚实文档、注释只写 WHY。
    `responses.py` 只依赖标准库 + `chain_executor`；fastapi / pydantic / uvicorn /
    httpx / httpx2 只准出现在 `main.py` 与 `tests/`。
    钉住：`BoundaryGuardTest.test_business_core_imports_no_transport_stack`。
+8. **SQL 只住在仓储**：sqlite3 等数据库驱动与 SQL 语句只准出现在 `repo.py`；
+   chains / models / responses / logging_config / main 不得触碰——换数据库时
+   只动仓储层，边界与映射不动。
+   钉住：`BoundaryGuardTest.test_sql_stays_in_repository`。
 
 ## 2. 分层职责
 
-- `main.py` 传输层：请求 DTO 解析、装配、调边界、映射结果。不含业务规则。
-- `chains.py` 业务边界：唯一的业务入口；构造领域模型、编排步骤、注册服务。
-- `repo.py` 仓储：数据存取 + 真实事务边界所在。演示实现为内存 dict（带锁：
-  FastAPI 同步路由跑在线程池里，并发请求真实存在，不算防御性代码）。
+- `main.py` 传输层：请求 DTO 解析、app 工厂装配、调边界、映射结果。
+  不含业务规则、不含 SQL。
+- `chains.py` 业务边界：唯一的业务入口；构造领域模型、编排步骤、注册服务，
+  并在此统一落链路结果日志（口径见 5.4）。
+- `logging_config.py` 日志装配：控制台 + 滚动文件，级别由 `APP_LOG_LEVEL` 控制。
+- `repo.py` 仓储：数据存取 + 真实事务边界所在（``with conn`` 提交/回滚）。
+  模板用 SQLite（标准库，零第三方依赖）单连接 + 锁；生产高并发/多副本换
+  连接池或每请求会话，仍自带真实事务边界。
 - `responses.py` 结果映射：`ChainResult` → (状态码, 响应体) 的纯函数，
   不 import 任何 Web 框架，可在无 HTTP 环境下单测。
 - 状态码口径：200/201 业务成功（查询/创建）；400 业务链失败（`error_message`
@@ -56,8 +64,8 @@ executable spec、诚实文档、注释只写 WHY。
 ## 3. 文档诚实条款
 
 1. README 必须保留「注意事项 / 限制」章节，至少如实声明：useTransaction 非真
-   事务、执行器非线程安全（一请求一链）、内存仓储仅演示、chain-executor 的
-   实际安装状态以 `../python/` 仓库为准。
+   事务、执行器非线程安全（一请求一链）、SQLite 仓储的取舍（单连接+锁、无迁移
+   框架）、chain-executor 的实际安装状态以 `../python/` 仓库为准。
 2. 禁止营销话术（框架 3.2 对齐）：每条能力声明必须有本仓库可运行测试背书。
 
 ## 4. 测试条款
@@ -74,7 +82,9 @@ executable spec、诚实文档、注释只写 WHY。
 
 1. 注释只写 WHY：隐藏约束、反直觉语义、边界纪律的依据；禁止 WHAT 式逐行注释。
 2. 错误信息口径透传：业务失败的 message 原文进入 HTTP 响应，不加前缀、不改写。
-3. 新业务操作按三步落地：`chains.py` 入口函数（组链）→ `responses.py` 映射 →
+3. 链路结果日志口径：成功 INFO、失败 WARNING（error_message 原文入日志）；
+   每步明细仅 DEBUG。
+4. 新业务操作按三步落地：`chains.py` 入口函数（组链）→ `responses.py` 映射 →
    `main.py` 路由，并按第 1 节补对应测试。
 
 ## 6. 与框架仓库的关系
