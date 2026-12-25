@@ -6,12 +6,12 @@
 from __future__ import annotations
 
 import os
-import sqlite3
 import tempfile
 import unittest
 import uuid
 
 from fastapi.testclient import TestClient
+from sqlalchemy.exc import IntegrityError
 
 from app.chains import delete_user, find_user, register_user
 from app.logging_config import LOG_PATH
@@ -134,9 +134,10 @@ class ChainBoundaryTest(_RepoTestCase):
 
     def test_database_unique_constraint_rejects_duplicate_save(self):
         # UNIQUE 是重名检查之后的最后一道防线：并发/绕过边界写入也不产生脏数据
+        # SQLAlchemy 把三后端的唯一冲突统一收敛为 IntegrityError
         self.repo.save(User(id=0, username="张三", age=20))
 
-        with self.assertRaises(sqlite3.IntegrityError):
+        with self.assertRaises(IntegrityError):
             self.repo.save(User(id=0, username="张三", age=20))
         self.assertEqual(1, len(self.repo))
 

@@ -1,74 +1,66 @@
-"""用户仓储：数据存取 + 真实事务边界所在。
+"""用户仓储：数据存取 + 真实事务边界所在（SQLAlchemy ORM）。
 
-三后端：SQLite（标准库，默认）、MySQL（PyMySQL）、PostgreSQL（psycopg）。
-驱动按需懒加载——不装驱动也能跑 SQLite，与框架规范 2.1 的可选依赖 + 懒加载
-桥接范式一致（对齐 chain_executor 的 ``_annotations``）。占位符、DDL、自增 id
-的取回差异全部收在本文件：换数据库只动这里（红线 8），边界与映射不动。
+ORM 是仓储的私有实现细节：领域模型 ``models.User``（纯 dataclass）不感知
+SQLAlchemy，chains / responses 零改动；``UserRow``（声明式模型）只活在本
+文件，进出仓储时与领域模型互转（红线 8：持久层细节不出仓储）。
 
-真实事务边界在这里（显式 commit / rollback）：三个驱动的连接上下文管理器
-语义有微妙差异，显式写是可移植契约。框架的 use_transaction 只负责把异常
-转成链路失败，不提供回滚（框架规范 1.7），多语句原子性正是在这一层兑现。
+三后端：SQLite（标准库驱动，默认）、MySQL（PyMySQL）、PostgreSQL（psycopg）。
+驱动缺装时给出带安装指引的错误（框架规范 2.1 可选依赖 + 懒加载范式）；
+占位符、自增 id 回填、utf8mb4/InnoDB 等方言差异由 SQLAlchemy 吸收——
+换数据库只动这里。
 
-单连接 + 锁是模板取舍：FastAPI 同步路由跑在线程池里，锁保证串行访问；
-生产高并发/多副本应替换为连接池或每请求会话（MySQL 空闲断连等也只能
-在那一层解决）。``backend``/``db_path`` 显式传入，测试用临时库隔离。
+真实事务边界显式写（commit / rollback）：框架的 use_transaction 只负责把
+异常转成链路失败，不提供回滚（框架规范 1.7）。并发模型是 Engine 连接池 +
+每操作短会话——Session 非线程安全，但自建自毁；共享的只有线程安全的 Engine。
 """
 
 from __future__ import annotations
 
+import importlib
 import os
-import sqlite3
-import threading
 from typing import Optional
+
+from sqlalchemy import BigInteger, Integer, String, URL, create_engine, func, select
+from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column
 
 from .models import User
 
-# username UNIQUE 是业务重名检查之后的最后一道防线：chains 层给友好提示，
-# 数据库层保证并发/绕过边界写入时也不产生脏数据。中文入 username，
-# MySQL 必须 utf8mb4（utf8 存不全），InnoDB 才有事务与约束
-_DDL = {
-    "sqlite": (
-        "CREATE TABLE IF NOT EXISTS users ("
-        " id INTEGER PRIMARY KEY, username TEXT NOT NULL UNIQUE, age INTEGER NOT NULL)"
-    ),
-    "mysql": (
-        "CREATE TABLE IF NOT EXISTS users ("
-        " id BIGINT AUTO_INCREMENT PRIMARY KEY, username VARCHAR(255) NOT NULL UNIQUE,"
-        " age INT NOT NULL) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4"
-    ),
-    "postgresql": (
-        "CREATE TABLE IF NOT EXISTS users ("
-        " id BIGSERIAL PRIMARY KEY, username VARCHAR(255) NOT NULL UNIQUE, age INT NOT NULL)"
-    ),
-}
-
-# sqlite 用 ?，PyMySQL 与 psycopg 都用 %s
-_PH = {"sqlite": "?", "mysql": "%s", "postgresql": "%s"}
-_DEFAULT_PORT = {"sqlite": 0, "mysql": 3306, "postgresql": 5432}
+_DEFAULT_PORTS = {"mysql": 3306, "postgresql": 5432}
+_DIALECTS = {"mysql": "mysql+pymysql", "postgresql": "postgresql+psycopg"}
+# 驱动缺装自己报，比 SQLAlchemy 的方言加载错误（Can't load plugin）可读
+_DRIVER_HINTS = {"mysql": ("pymysql", "pip install '.[mysql]'"), "postgresql": ("psycopg", 'pip install ".[postgresql]"')}
 
 
-def _connect_sqlite(db_path: str):
-    os.makedirs(os.path.dirname(db_path) or ".", exist_ok=True)
-    # 连接由实例持有、跨线程复用，串行化由 _lock 保证
-    return sqlite3.connect(db_path, check_same_thread=False)
-
-
-def _connect_mysql(host: str, port: int, user: str, password: str, database: str):
+def _require_driver(module: str, hint: str) -> None:
     try:
-        import pymysql
+        importlib.import_module(module)
     except ImportError as ex:
-        raise RuntimeError("backend=mysql 需要 PyMySQL 驱动：pip install '.[mysql]'") from ex
-    return pymysql.connect(
-        host=host, port=port, user=user, password=password, database=database, charset="utf8mb4"
+        raise RuntimeError(f"需要数据库驱动：{hint}") from ex
+
+
+class _Base(DeclarativeBase):
+    pass
+
+
+class UserRow(_Base):
+    """users 表的声明式模型：仓储私有的持久化形状，与领域模型分离。"""
+
+    __tablename__ = "users"
+    # 中文入 username，MySQL 必须 utf8mb4（utf8 存不全）；InnoDB 才有事务与唯一约束
+    __table_args__ = {"mysql_engine": "InnoDB", "mysql_charset": "utf8mb4"}
+
+    id: Mapped[int] = mapped_column(
+        # sqlite 的行 id 别名要求 INTEGER PRIMARY KEY，variant 收敛方言差异
+        BigInteger().with_variant(Integer, "sqlite"),
+        primary_key=True,
     )
+    # username UNIQUE 是业务重名检查之后的最后一道防线：并发/绕过边界写入也不产生脏数据
+    username: Mapped[str] = mapped_column(String(255), unique=True, nullable=False)
+    age: Mapped[int] = mapped_column(Integer, nullable=False)
 
 
-def _connect_postgresql(host: str, port: int, user: str, password: str, database: str):
-    try:
-        import psycopg
-    except ImportError as ex:
-        raise RuntimeError('backend=postgresql 需要 psycopg 驱动：pip install ".[postgresql]"') from ex
-    return psycopg.connect(host=host, port=port, user=user, password=password, dbname=database)
+def _to_domain(row: UserRow) -> User:
+    return User(id=row.id, username=row.username, age=row.age)
 
 
 class UserRepository:
@@ -82,81 +74,76 @@ class UserRepository:
         password: str = "",
         database: str = "",
     ) -> None:
-        if backend not in _DDL:
+        if backend not in ("sqlite",) + tuple(_DIALECTS):
             raise ValueError(f"未知数据库后端：{backend}（可选 sqlite / mysql / postgresql）")
         if backend != "sqlite" and not database:
             # 配置在系统边界显式失败，比连接后半个库里建表更早、更可读
             raise ValueError(f"backend={backend} 需要显式传入 database")
 
-        self._backend = backend
-        self._lock = threading.Lock()
-        port = port or _DEFAULT_PORT[backend]
         if backend == "sqlite":
-            self._conn = _connect_sqlite(db_path)
-        elif backend == "mysql":
-            self._conn = _connect_mysql(host, port, user, password, database)
+            os.makedirs(os.path.dirname(db_path) or ".", exist_ok=True)
+            url = URL.create("sqlite", database=db_path)
+            kwargs = {"connect_args": {"check_same_thread": False}}  # 引擎池跨线程复用连接
         else:
-            self._conn = _connect_postgresql(host, port, user, password, database)
+            _require_driver(*_DRIVER_HINTS[backend])
+            url = URL.create(
+                _DIALECTS[backend],
+                username=user,
+                password=password,
+                host=host,
+                port=port or _DEFAULT_PORTS[backend],
+                database=database,
+                query={"charset": "utf8mb4"} if backend == "mysql" else {},
+            )
+            kwargs = {}
 
-        self._ph = _PH[backend]
-        self._q_find = f"SELECT id, username, age FROM users WHERE id = {self._ph}"
-        self._q_exists = f"SELECT 1 FROM users WHERE username = {self._ph} LIMIT 1"
-        self._q_insert = f"INSERT INTO users(username, age) VALUES ({self._ph}, {self._ph})"
-        self._q_delete = f"DELETE FROM users WHERE id = {self._ph}"
-
-        cursor = self._conn.cursor()
-        cursor.execute(_DDL[backend])
-        # pymysql 的 DDL 隐式提交；sqlite/psycopg 需要显式提交，统一提交无副作用
-        self._conn.commit()
+        self._engine = create_engine(url, **kwargs)
+        # 模板从简：建表幂等，无迁移框架；生产接 Alembic
+        _Base.metadata.create_all(self._engine)
 
     def save(self, user: User) -> User:
-        with self._lock:
-            try:
-                cursor = self._conn.cursor()
-                if self._backend == "postgresql":
-                    # psycopg3 不再可靠提供 lastrowid，标准做法是 RETURNING
-                    cursor.execute(self._q_insert + " RETURNING id", (user.username, user.age))
-                    user.id = cursor.fetchone()[0]
-                else:
-                    cursor.execute(self._q_insert, (user.username, user.age))
-                    # sqlite3 与 PyMySQL 的 cursor 都提供 lastrowid
-                    user.id = cursor.lastrowid
-                self._conn.commit()
-            except Exception:
-                self._conn.rollback()
-                raise  # 交给 use_transaction 转成链路失败
+        session = Session(self._engine, expire_on_commit=False)
+        try:
+            row = UserRow(username=user.username, age=user.age)
+            session.add(row)
+            # 真实事务边界：异常走 rollback，成功后自增 id 已在 flush 时回填
+            session.commit()
+            user.id = row.id
+        except Exception:
+            session.rollback()
+            raise  # 交给 use_transaction 转成链路失败
+        finally:
+            session.close()
         return user
 
     def delete(self, user_id: int) -> None:
-        with self._lock:
-            try:
-                cursor = self._conn.cursor()
-                cursor.execute(self._q_delete, (user_id,))
-                self._conn.commit()
-            except Exception:
-                self._conn.rollback()
-                raise  # 交给 use_transaction 转成链路失败
+        session = Session(self._engine, expire_on_commit=False)
+        try:
+            row = session.get(UserRow, user_id)
+            if row is not None:
+                session.delete(row)
+                session.commit()
+        except Exception:
+            session.rollback()
+            raise  # 交给 use_transaction 转成链路失败
+        finally:
+            session.close()
 
     def find(self, user_id: int) -> Optional[User]:
-        with self._lock:
-            cursor = self._conn.cursor()
-            cursor.execute(self._q_find, (user_id,))
-            row = cursor.fetchone()
-        # 每次查询构造新对象：仓储外交出的实例与库内状态天然解耦
-        return User(*row) if row else None
+        with Session(self._engine) as session:
+            row = session.get(UserRow, user_id)
+        # 每次查询构造新领域对象：仓储外交出的实例与持久化状态天然解耦
+        return _to_domain(row) if row else None
 
     def exists_username(self, username: str) -> bool:
-        with self._lock:
-            cursor = self._conn.cursor()
-            cursor.execute(self._q_exists, (username,))
-            return cursor.fetchone() is not None
+        stmt = select(UserRow.id).where(UserRow.username == username).limit(1)
+        with Session(self._engine) as session:
+            return session.scalar(stmt) is not None
 
     def __len__(self) -> int:
-        with self._lock:
-            cursor = self._conn.cursor()
-            cursor.execute("SELECT COUNT(*) FROM users")
-            return cursor.fetchone()[0]
+        stmt = select(func.count()).select_from(UserRow)
+        with Session(self._engine) as session:
+            return session.scalar(stmt) or 0
 
     def close(self) -> None:
-        with self._lock:
-            self._conn.close()
+        self._engine.dispose()

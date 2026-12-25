@@ -36,13 +36,16 @@ executable spec、诚实文档、注释只写 WHY。
 6. **一请求一链一实例**：执行器一次性、非线程安全，入口函数每次调用新建链，
    禁止模块级共享执行器实例（框架红线 6 对齐）。
    钉住：`BoundaryGuardTest.test_chains_build_executor_per_call`。
-7. **业务核心零传输依赖**：`app/chains.py` / `models.py` / `repo.py` /
-   `responses.py` 只依赖标准库 + `chain_executor`；fastapi / pydantic / uvicorn /
-   httpx / httpx2 只准出现在 `main.py` 与 `tests/`。
-   钉住：`BoundaryGuardTest.test_business_core_imports_no_transport_stack`。
-8. **SQL 只住在仓储**：sqlite3 等数据库驱动与 SQL 语句只准出现在 `repo.py`；
-   chains / models / responses / logging_config / tracing / main 不得触碰——
-   换数据库时只动仓储层，边界与映射不动。
+7. **业务核心零传输依赖**：`app/chains.py` / `models.py` / `responses.py` /
+   `tracing.py` / `logging_config.py` 只依赖标准库 + `chain_executor`；
+   `repo.py` 作为持久层额外允许 sqlalchemy 与数据库驱动（可选 extras，懒加载）；
+   fastapi / pydantic / uvicorn / httpx / httpx2 只准出现在 `main.py` 与 `tests/`。
+   钉住：`BoundaryGuardTest.test_business_core_imports_no_transport_stack`
+   与 `test_sql_stays_in_repository`。
+8. **持久层只住在仓储**：数据库驱动、ORM（sqlalchemy）、SQL 语句只准出现在
+   `repo.py`；chains / models / responses / logging_config / tracing / main 不得
+   触碰——换数据库或换 ORM 时只动仓储层，边界与映射不动。领域模型
+   （`models.User`）禁止改为 ORM 模型，`repo.UserRow` 与之互转。
    钉住：`BoundaryGuardTest.test_sql_stays_in_repository`。
 9. **每请求必有 trace id，只关联不分支**：入口中间件从 `X-Trace-Id` 取 id
    （如实透传、截断到 64 字符，缺省生成）并注入响应头；业务链路日志经
@@ -59,9 +62,9 @@ executable spec、诚实文档、注释只写 WHY。
 - `tracing.py` 追踪上下文：ContextVar 保存每请求 trace id，logging 过滤器注入
   日志字段；业务步骤需外呼透传时可读 `current_trace_id()`，但不做业务分支。
 - `repo.py` 仓储：数据存取 + 真实事务边界所在（显式 commit / rollback）。
-  三后端（sqlite / mysql / postgresql）共用同一实现，占位符 / DDL / 自增 id
-  取回的差异收在本文件；驱动懒加载（框架 2.1 范式）。模板用单连接 + 锁；
-  生产高并发/多副本换连接池或每请求会话，仍自带真实事务边界。
+  SQLAlchemy ORM（三后端共用一份实现，方言差异由其吸收），ORM 模型
+  `UserRow` 是仓储私有细节、与领域模型 `User` 互转；驱动可选 extras + 懒加载。
+  Engine 连接池 + 每操作短会话；无迁移框架（建表幂等，生产接 Alembic）。
 - `responses.py` 结果映射：`ChainResult` → (状态码, 响应体) 的纯函数，
   不 import 任何 Web 框架，可在无 HTTP 环境下单测。
 - 状态码口径：200/201 业务成功（查询/创建）；400 业务链失败（`error_message`
@@ -76,8 +79,8 @@ executable spec、诚实文档、注释只写 WHY。
 ## 3. 文档诚实条款
 
 1. README 必须保留「注意事项 / 限制」章节，至少如实声明：useTransaction 非真
-   事务、执行器非线程安全（一请求一链）、SQLite 仓储的取舍（单连接+锁、无迁移
-   框架）、MySQL / PostgreSQL 的真实连通未本地实测（只验证显式报错路径）、
+   事务、执行器非线程安全（一请求一链）、仓储取舍（连接池短会话、无迁移框架）、
+   MySQL / PostgreSQL 的真实连通未本地实测（只验证显式报错路径）、
    chain-executor 的实际安装状态以 `../python/` 仓库为准。
 2. 禁止营销话术（框架 3.2 对齐）：每条能力声明必须有本仓库可运行测试背书。
 

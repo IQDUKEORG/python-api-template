@@ -91,7 +91,8 @@ class BoundaryGuardTest(unittest.TestCase):
             )
 
     def test_sql_stays_in_repository(self):
-        # 红线 8：数据库驱动只准 repo.py 触碰——换数据库时只动仓储，边界与映射不动
+        # 红线 8：数据库驱动 / ORM 只准 repo.py 触碰——换数据库或换 ORM 时只动仓储，边界与映射不动
+        persistence_modules = {"sqlite3", "sqlalchemy"}
         for name in ("chains.py", "models.py", "responses.py", "logging_config.py", "tracing.py", "main.py"):
             modules = set()
             for node in ast.walk(ast.parse(_app_source(name))):
@@ -99,10 +100,10 @@ class BoundaryGuardTest(unittest.TestCase):
                     modules.update(alias.name.split(".")[0] for alias in node.names)
                 elif isinstance(node, ast.ImportFrom) and node.module and node.level == 0:
                     modules.add(node.module.split(".")[0])
-            self.assertNotIn(
-                "sqlite3",
-                modules,
-                f"{name} 触碰了数据库驱动（红线 8：SQL 只住在 repo.py）",
+            leaked = modules & persistence_modules
+            self.assertFalse(
+                leaked,
+                f"{name} 触碰了数据库驱动 / ORM：{sorted(leaked)}（红线 8：持久层只住在 repo.py）",
             )
 
 

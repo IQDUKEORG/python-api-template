@@ -12,6 +12,7 @@ dependencies = [
     "fastapi",
     "uvicorn",
     "chain-executor",
+    "sqlalchemy>=2.0",
 ]
 
 [project.optional-dependencies]
