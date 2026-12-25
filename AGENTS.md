@@ -38,14 +38,16 @@ executable spec、诚实文档、注释只写 WHY。
    钉住：`BoundaryGuardTest.test_chains_build_executor_per_call`。
 7. **业务核心零传输依赖**：`app/chains.py` / `models.py` / `responses.py` /
    `tracing.py` / `logging_config.py` 只依赖标准库 + `chain_executor`；
-   `repo.py` 作为持久层额外允许 sqlalchemy 与数据库驱动（可选 extras，懒加载）；
-   fastapi / pydantic / uvicorn / httpx / httpx2 只准出现在 `main.py` 与 `tests/`。
+   `app/repo/` 包作为持久层额外允许 sqlalchemy 与数据库驱动（可选 extras，
+   懒加载）；fastapi / pydantic / uvicorn / httpx / httpx2 只准出现在
+   `main.py` 与 `tests/`。
    钉住：`BoundaryGuardTest.test_business_core_imports_no_transport_stack`
    与 `test_sql_stays_in_repository`。
-8. **持久层只住在仓储**：数据库驱动、ORM（sqlalchemy）、SQL 语句只准出现在
-   `repo.py`；chains / models / responses / logging_config / tracing / main 不得
-   触碰——换数据库或换 ORM 时只动仓储层，边界与映射不动。领域模型
-   （`models.User`）禁止改为 ORM 模型，`repo.UserRow` 与之互转。
+8. **持久层只住在仓储包**：数据库驱动、ORM（sqlalchemy）、SQL 语句只准出现在
+   `app/repo/` 包内；chains / models / responses / logging_config / tracing /
+   main 不得触碰——换数据库或换 ORM 时只动仓储包，边界与映射不动。领域模型
+   （`models.User`）禁止改为 ORM 模型，仓储包内声明的 ORM 模型（如 `UserRow`）
+   与之互转。
    钉住：`BoundaryGuardTest.test_sql_stays_in_repository`。
 9. **每请求必有 trace id，只关联不分支**：入口中间件从 `X-Trace-Id` 取 id
    （如实透传、截断到 64 字符，缺省生成）并注入响应头；业务链路日志经
@@ -61,10 +63,11 @@ executable spec、诚实文档、注释只写 WHY。
 - `logging_config.py` 日志装配：控制台 + 滚动文件，级别由 `APP_LOG_LEVEL` 控制。
 - `tracing.py` 追踪上下文：ContextVar 保存每请求 trace id，logging 过滤器注入
   日志字段；业务步骤需外呼透传时可读 `current_trace_id()`，但不做业务分支。
-- `repo.py` 仓储：数据存取 + 真实事务边界所在（显式 commit / rollback）。
-  通用基类 `BaseRepository` 承接连接装配、事务边界与按主键 CRUD，新实体继承
-  即得（漏声明 `_row_cls` 在类定义时显式报错）；ORM 模型 `UserRow` 是仓储私有
-  细节、与领域模型 `User` 互转；驱动可选 extras + 懒加载。
+- `repo/` 仓储包：数据存取 + 真实事务边界所在（显式 commit / rollback）。
+  通用基类 `BaseRepository`（`base.py`）承接连接装配、事务边界与按主键 CRUD，
+  新实体在 `<entity>.py` 声明 ORM 模型与子类即得（漏声明 `_row_cls` 在类定义
+  时显式报错），公共出口经 `__init__.py` re-export；ORM 模型是仓储私有细节、
+  与领域模型互转；驱动可选 extras + 懒加载。
   Engine 连接池 + 每操作短会话；无迁移框架（建表幂等，生产接 Alembic）。
 - `responses.py` 结果映射：`ChainResult` → (状态码, 响应体) 的纯函数，
   不 import 任何 Web 框架，可在无 HTTP 环境下单测。

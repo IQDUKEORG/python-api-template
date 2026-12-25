@@ -1,20 +1,7 @@
-"""用户仓储：数据存取 + 真实事务边界所在（SQLAlchemy ORM）。
+"""通用仓储基建：连接装配、真实事务边界、按主键 CRUD。
 
-ORM 是仓储的私有实现细节：领域模型 ``models.User``（纯 dataclass）不感知
-SQLAlchemy，chains / responses 零改动；``UserRow``（声明式模型）只活在本
-文件，进出仓储时与领域模型互转（红线 8：持久层细节不出仓储）。
-
-通用基类 ``BaseRepository`` 承接连接装配、真实事务边界与按主键 CRUD；
-新增实体 = 继承 ``ModelBase`` 声明 ORM 模型 + 继承 ``BaseRepository`` 实现
-``_to_row`` / ``_to_domain`` 两个转换函数，实体特有查询写在子类。
-
-三后端：SQLite（标准库驱动，默认）、MySQL（PyMySQL）、PostgreSQL（psycopg）。
-驱动缺装时给出带安装指引的错误（框架规范 2.1 可选依赖 + 懒加载范式）；
-方言差异由 SQLAlchemy 吸收——换数据库只动这里。
-
-真实事务边界显式写（commit / rollback）：框架的 use_transaction 只负责把
-异常转成链路失败，不提供回滚（框架规范 1.7）。并发模型是 Engine 连接池 +
-每操作短会话——Session 非线程安全，但自建自毁；共享的只有线程安全的 Engine。
+新增实体不 here：本文件只放与具体表无关的部分；实体定义放 ``<entity>.py``
+（参考 ``user.py``）。
 """
 
 from __future__ import annotations
@@ -25,10 +12,8 @@ from abc import ABC, abstractmethod
 from contextlib import contextmanager
 from typing import ClassVar, Generic, Iterator, Optional, TypeVar
 
-from sqlalchemy import BigInteger, Integer, String, URL, create_engine, func, select
+from sqlalchemy import URL, create_engine, func, select
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column
-
-from .models import User
 
 _DEFAULT_PORTS = {"mysql": 3306, "postgresql": 5432}
 _DIALECTS = {"mysql": "mysql+pymysql", "postgresql": "postgresql+psycopg"}
@@ -45,23 +30,6 @@ def _require_driver(module: str, hint: str) -> None:
 
 class ModelBase(DeclarativeBase):
     """所有 ORM 模型的共同基类：共享一份 metadata，create_all 一次建全部表。"""
-
-
-class UserRow(ModelBase):
-    """users 表的声明式模型：仓储私有的持久化形状，与领域模型分离。"""
-
-    __tablename__ = "users"
-    # 中文入 username，MySQL 必须 utf8mb4（utf8 存不全）；InnoDB 才有事务与唯一约束
-    __table_args__ = {"mysql_engine": "InnoDB", "mysql_charset": "utf8mb4"}
-
-    id: Mapped[int] = mapped_column(
-        # sqlite 的行 id 别名要求 INTEGER PRIMARY KEY，variant 收敛方言差异
-        BigInteger().with_variant(Integer, "sqlite"),
-        primary_key=True,
-    )
-    # username UNIQUE 是业务重名检查之后的最后一道防线：并发/绕过边界写入也不产生脏数据
-    username: Mapped[str] = mapped_column(String(255), unique=True, nullable=False)
-    age: Mapped[int] = mapped_column(Integer, nullable=False)
 
 
 RowT = TypeVar("RowT", bound=ModelBase)
@@ -175,19 +143,3 @@ class BaseRepository(ABC, Generic[RowT, DomainT]):
     @abstractmethod
     def _to_domain(self, row: RowT) -> DomainT:
         """ORM 行 → 领域模型（每次新对象，与持久化状态解耦）。"""
-
-
-class UserRepository(BaseRepository[UserRow, User]):
-    _row_cls = UserRow
-
-    def _to_row(self, user: User) -> UserRow:
-        return UserRow(username=user.username, age=user.age)
-
-    def _to_domain(self, row: UserRow) -> User:
-        return User(id=row.id, username=row.username, age=row.age)
-
-    def exists_username(self, username: str) -> bool:
-        # 实体特有查询写在子类：基类只承接与具体字段无关的通用读写
-        stmt = select(UserRow.username).where(UserRow.username == username).limit(1)
-        with Session(self._engine) as session:
-            return session.scalar(stmt) is not None

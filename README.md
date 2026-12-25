@@ -34,9 +34,12 @@ app/
 ├── main.py           传输层（唯一允许 import fastapi / pydantic / uvicorn 的模块；app 工厂）
 ├── chains.py         业务边界（只依赖标准库 + chain_executor；链路结果日志在此统一落盘）
 ├── models.py         领域模型
+├── repo/             仓储包（持久层细节只允许出现在这里，红线 8）
+│   ├── __init__.py   公共出口：re-export，边界层 from app.repo import ... 的写法不变
+│   ├── base.py       通用基建：ModelBase / BaseRepository（连接装配、事务边界、按主键 CRUD）
+│   └── user.py       用户实体：UserRow + UserRepository（新实体照此建 <entity>.py）
 ├── logging_config.py 日志装配（控制台 + 滚动文件，级别由 APP_LOG_LEVEL 控制）
 ├── tracing.py        追踪上下文（每请求 trace id，贯穿业务链路日志与响应头）
-├── repo.py           仓储（SQLAlchemy ORM 三后端；ORM 模型 UserRow 是仓储私有细节，与领域模型互转）
 └── responses.py      ChainResult → HTTP 映射（纯函数，无 Web 框架依赖）
 tests/
 ├── test_api.py             行为用例：链边界、映射、路由、持久化、日志口径
@@ -80,7 +83,7 @@ APP_LOG_LEVEL=DEBUG uvicorn app.main:app --reload   # DEBUG 可看每步链路�
 | 触发条件 | 动作 |
 |----------|------|
 | 业务域增多，chains.py 拥挤 | 拆 `chains/` 包按域分文件，入口函数模式不变；守卫扫描清单同步加文件 |
-| 新增表 / 实体 | 继承 `repo.BaseRepository`：ORM 模型继承 `ModelBase`，实现 `_to_row` / `_to_domain` 两个转换；实体特有查询写在子类（参考 `exists_username`）。连接、事务、按主键 CRUD 全部白拿 |
+| 新增表 / 实体 | 在 `repo/<entity>.py` 声明 ORM 模型（继承 `ModelBase`）与 `BaseRepository` 子类（`_to_row` / `_to_domain` 两个转换），回到 `repo/__init__.py` 导出；实体特有查询写在子类（参考 `exists_username`）。连接、事务、按主键 CRUD 全部白拿 |
 | 整个仓储换实现（换存储介质） | 才引入 `typing.Protocol` 抽象；测试的 `_ExplodingRepo` 已证明 duck-type 接缝可用 |
 | 出现非 HTTP 调用方（定时任务 / CLI / 队列消费者） | 直接调 `chains.py` 入口函数拿 `ChainResult`，复用全部边界纪律；映射按需独立于 HTTP 写 |
 | 单笔业务要写多个仓储 | 真实事务边界显式上移到 chains 层：开事务后把连接/会话经 `with_service` 注入各仓储操作（框架的 useTransaction 仍不是真事务） |

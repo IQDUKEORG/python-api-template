@@ -24,6 +24,21 @@ def _app_source(name: str) -> str:
     return (_APP_DIR / name).read_text(encoding="utf-8")
 
 
+def _iter_sources(include_main: bool, include_persistence: bool):
+    """按相对路径枚举 app 下全部源码；两个守卫各有自己的许可区（红线 7/8）。
+
+    - 传输守卫：main.py 是许可区，repo/ 也要扫（持久层不得混入传输栈）；
+    - 持久守卫：repo/ 是许可区，main.py 也要扫（传输层不得触碰持久层）。
+    """
+    for path in sorted(_APP_DIR.rglob("*.py")):
+        rel = path.relative_to(_APP_DIR).as_posix()
+        if not include_main and path.name == "main.py":
+            continue
+        if not include_persistence and rel.startswith("repo/"):
+            continue
+        yield rel, path.read_text(encoding="utf-8")
+
+
 def _route_functions(tree: ast.AST) -> Iterator[_FunctionDef]:
     for node in ast.walk(tree):
         if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
@@ -61,10 +76,9 @@ class BoundaryGuardTest(unittest.TestCase):
                 )
 
     def test_business_core_imports_no_transport_stack(self):
-        scanned = ("chains.py", "models.py", "repo.py", "responses.py", "logging_config.py", "tracing.py")
-        for name in scanned:
+        for rel, source in _iter_sources(include_main=False, include_persistence=True):
             modules = set()
-            for node in ast.walk(ast.parse(_app_source(name))):
+            for node in ast.walk(ast.parse(source)):
                 if isinstance(node, ast.Import):
                     modules.update(alias.name.split(".")[0] for alias in node.names)
                 elif isinstance(node, ast.ImportFrom) and node.module and node.level == 0:
@@ -72,7 +86,7 @@ class BoundaryGuardTest(unittest.TestCase):
             leaked = modules & _TRANSPORT_MODULES
             self.assertFalse(
                 leaked,
-                f"{name} 混入了传输层依赖：{sorted(leaked)}（红线 7：业务核心只依赖标准库 + chain_executor）",
+                f"{rel} 混入了传输层依赖：{sorted(leaked)}（红线 7：传输栈只准在 main.py 与 tests）",
             )
 
     def test_chains_build_executor_per_call(self):
@@ -91,11 +105,12 @@ class BoundaryGuardTest(unittest.TestCase):
             )
 
     def test_sql_stays_in_repository(self):
-        # 红线 8：数据库驱动 / ORM 只准 repo.py 触碰——换数据库或换 ORM 时只动仓储，边界与映射不动
+        # 红线 8：数据库驱动 / ORM 只准在 app/repo/ 包内——换数据库或换 ORM 时
+        # 只动仓储包，边界与映射不动
         persistence_modules = {"sqlite3", "sqlalchemy"}
-        for name in ("chains.py", "models.py", "responses.py", "logging_config.py", "tracing.py", "main.py"):
+        for rel, source in _iter_sources(include_main=True, include_persistence=False):
             modules = set()
-            for node in ast.walk(ast.parse(_app_source(name))):
+            for node in ast.walk(ast.parse(source)):
                 if isinstance(node, ast.Import):
                     modules.update(alias.name.split(".")[0] for alias in node.names)
                 elif isinstance(node, ast.ImportFrom) and node.module and node.level == 0:
@@ -103,7 +118,7 @@ class BoundaryGuardTest(unittest.TestCase):
             leaked = modules & persistence_modules
             self.assertFalse(
                 leaked,
-                f"{name} 触碰了数据库驱动 / ORM：{sorted(leaked)}（红线 8：持久层只住在 repo.py）",
+                f"{rel} 触碰了数据库驱动 / ORM：{sorted(leaked)}（红线 8：持久层只住在 app/repo/）",
             )
 
 
