@@ -20,10 +20,10 @@ from fastapi import FastAPI
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
-from app.chains import find_user, register_user
+from app.chains import delete_user, find_user, register_user
 from app.logging_config import configure_logging
 from app.repo import UserRepository
-from app.responses import creation_result, query_result
+from app.responses import creation_result, deletion_result, query_result
 from app.tracing import TRACE_HEADER, begin_trace
 
 configure_logging()
@@ -61,6 +61,11 @@ def create_app(repo: UserRepository) -> FastAPI:
     @web.get("/users/{user_id}")
     def get_user(user_id: int):
         status, body = query_result(find_user(repo, user_id), user_id)
+        return JSONResponse(status_code=status, content=body)
+
+    @web.delete("/users/{user_id}")
+    def remove_user(user_id: int):
+        status, body = deletion_result(delete_user(repo, user_id), user_id)
         return JSONResponse(status_code=status, content=body)
 
     return web

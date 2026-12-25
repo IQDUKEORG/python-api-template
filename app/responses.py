@@ -35,3 +35,12 @@ def query_result(result: ChainResult[Optional[User]], user_id: int) -> Tuple[int
     if result.is_success:
         return 404, {"error": f"用户不存在：{user_id}"}
     return 400, {"error": result.error_message}
+
+
+def deletion_result(result: ChainResult[Optional[User]], user_id: int) -> Tuple[int, Dict[str, Any]]:
+    if result.data is not None:
+        # 返回被删用户：响应即审计记录；不为 DELETE 引入 204 无响应体的特判路径
+        return 200, _user_payload(result.data)
+    if result.is_success:
+        return 404, {"error": f"用户不存在：{user_id}"}
+    return 400, {"error": result.error_message}

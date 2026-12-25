@@ -67,3 +67,17 @@ def find_user(repo: UserRepository, user_id: int) -> ChainResult[Optional[User]]
         .with_service(_REPO_KEY, repo)
         .process(lambda ctx: setattr(ctx, "data", ctx.get_service(_REPO_KEY).find(user_id)))
     )
+
+
+def delete_user(repo: UserRepository, user_id: int) -> ChainResult[Optional[User]]:
+    """删除用户。未命中不是错误：成功返回、``data=None``，映射层转 404（同
+    find_user 的口径）；删除动作在事务步骤内执行，异常收敛为链路失败。"""
+    return _finish(
+        ChainExecutor[User]()
+        .with_service(_REPO_KEY, repo)
+        .process(lambda ctx: setattr(ctx, "data", ctx.get_service(_REPO_KEY).find(user_id)))
+        # 未命中时无可删：如实跳过，链路仍成功（data=None → 映射层 404）
+        .use_transaction(
+            lambda ctx: ctx.get_service(_REPO_KEY).delete(user_id) if ctx.data is not None else None
+        )
+    )

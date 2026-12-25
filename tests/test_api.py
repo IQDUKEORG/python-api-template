@@ -13,11 +13,11 @@ import uuid
 
 from fastapi.testclient import TestClient
 
-from app.chains import find_user, register_user
+from app.chains import delete_user, find_user, register_user
 from app.logging_config import LOG_PATH
 from app.main import create_app
 from app.repo import UserRepository
-from app.responses import creation_result, query_result
+from app.responses import creation_result, deletion_result, query_result
 from app.tracing import TRACE_HEADER
 from app.models import User
 
@@ -101,6 +101,23 @@ class ChainBoundaryTest(_RepoTestCase):
         self.assertEqual(1, result.data.id)
         self.assertEqual("张三", result.data.username)
 
+    def test_delete_existing_user_removes_from_repository(self):
+        register_user(self.repo, "张三", 20)
+
+        result = delete_user(self.repo, 1)
+
+        self.assertTrue(result.is_success, result.error_message)
+        self.assertEqual(1, result.data.id)
+        self.assertEqual(0, len(self.repo))
+        self.assertIsNone(find_user(self.repo, 1).data)
+
+    def test_delete_missing_user_is_success_with_none_data(self):
+        # 与查询同口径：未命中不是链路错误（框架 1.8），映射层再转 404
+        result = delete_user(self.repo, 42)
+
+        self.assertTrue(result.is_success, result.error_message)
+        self.assertIsNone(result.data)
+
     def test_database_persists_across_repository_instances(self):
         result = register_user(self.repo, "张三", 20)
         self.assertTrue(result.is_success, result.error_message)
@@ -172,6 +189,21 @@ class ResponseMappingTest(_RepoTestCase):
         self.assertEqual(400, status)
         self.assertEqual({"error": "事务回滚：数据库连接失败"}, body)
 
+    def test_deletion_result_maps_success_to_200_with_deleted_user(self):
+        created = register_user(self.repo, "张三", 20)
+        self.assertTrue(created.is_success, created.error_message)
+
+        status, body = deletion_result(delete_user(self.repo, 1), 1)
+
+        self.assertEqual(200, status)
+        self.assertEqual({"id": 1, "username": "张三", "age": 20}, body)
+
+    def test_deletion_result_maps_missing_to_404(self):
+        status, body = deletion_result(delete_user(self.repo, 42), 42)
+
+        self.assertEqual(404, status)
+        self.assertEqual({"error": "用户不存在：42"}, body)
+
 
 class RouteApiTest(_RepoTestCase):
     """路由只做传输：解析 DTO → 调边界 → 映射结果；app 工厂绑定独立仓储。"""
@@ -210,6 +242,18 @@ class RouteApiTest(_RepoTestCase):
 
         self.assertEqual(422, response.status_code)
         self.assertEqual(before, len(self.repo))  # 请求没进业务边界，什么都没创建
+
+    def test_deletion_api_flow(self):
+        created = self.client.post("/users", json={"username": "王五", "age": 30})
+        self.assertEqual(201, created.status_code, created.text)
+        user_id = created.json()["id"]
+
+        removed = self.client.delete(f"/users/{user_id}")
+        self.assertEqual(200, removed.status_code)
+        self.assertEqual(created.json(), removed.json())  # 响应即被删用户的审计记录
+
+        self.assertEqual(404, self.client.get(f"/users/{user_id}").status_code)
+        self.assertEqual(404, self.client.delete(f"/users/{user_id}").status_code)
 
 
 class BackendSelectionTest(unittest.TestCase):

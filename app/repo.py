@@ -102,6 +102,7 @@ class UserRepository:
         self._q_find = f"SELECT id, username, age FROM users WHERE id = {self._ph}"
         self._q_exists = f"SELECT 1 FROM users WHERE username = {self._ph} LIMIT 1"
         self._q_insert = f"INSERT INTO users(username, age) VALUES ({self._ph}, {self._ph})"
+        self._q_delete = f"DELETE FROM users WHERE id = {self._ph}"
 
         cursor = self._conn.cursor()
         cursor.execute(_DDL[backend])
@@ -125,6 +126,16 @@ class UserRepository:
                 self._conn.rollback()
                 raise  # 交给 use_transaction 转成链路失败
         return user
+
+    def delete(self, user_id: int) -> None:
+        with self._lock:
+            try:
+                cursor = self._conn.cursor()
+                cursor.execute(self._q_delete, (user_id,))
+                self._conn.commit()
+            except Exception:
+                self._conn.rollback()
+                raise  # 交给 use_transaction 转成链路失败
 
     def find(self, user_id: int) -> Optional[User]:
         with self._lock:
