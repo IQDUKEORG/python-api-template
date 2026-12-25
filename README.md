@@ -67,6 +67,23 @@ python -m app.main
 APP_LOG_LEVEL=DEBUG uvicorn app.main:app --reload   # DEBUG 可看每步链路明细
 ```
 
+## 分层与演进
+
+模板的分层即上方结构图——不需要、也不应该再加层：ChainExecutor 本身就是
+强约束的业务层（Service），编排顺序、失败即短路、事务语义由框架统一执行，
+边界纪律由源码守卫钉住；经典分层里靠 code review 维持的 Service 纪律，
+在这里是 executable spec。给 chains 再包一层接口/实现、或拆 DTO/VO/Entity
+三层模型，都是零新保证的仪式（框架规范 2.4：禁止无实质作用的 API）。
+
+真正需要演进的触发点：
+
+| 触发条件 | 动作 |
+|----------|------|
+| 业务域增多，chains.py 拥挤 | 拆 `chains/` 包按域分文件，入口函数模式不变；守卫扫描清单同步加文件 |
+| 仓储出现第二个真实实现 | 才引入 `typing.Protocol` 抽象；此前测试的 `_ExplodingRepo` 已证明 duck-type 接缝可用 |
+| 出现非 HTTP 调用方（定时任务 / CLI / 队列消费者） | 直接调 `chains.py` 入口函数拿 `ChainResult`，复用全部边界纪律；映射按需独立于 HTTP 写 |
+| 单笔业务要写多个仓储 | 真实事务边界显式上移到 chains 层：开事务后把连接/会话经 `with_service` 注入各仓储操作（框架的 useTransaction 仍不是真事务） |
+
 ## 数据库配置
 
 默认 SQLite（零依赖，落 `data/app.db`）。MySQL / PostgreSQL 经可选驱动支持，
