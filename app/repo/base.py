@@ -68,8 +68,10 @@ class BaseRepository(ABC, Generic[RowT, DomainT]):
             # 配置在系统边界显式失败，比连接后半个库里建表更早、更可读
             raise ValueError(f"backend={backend} 需要显式传入 database")
 
+        self._backend = backend
         if backend == "sqlite":
-            os.makedirs(os.path.dirname(db_path) or ".", exist_ok=True)
+            # 目录也推迟到 init() 再建：构造保持零副作用
+            self._sqlite_dir = os.path.dirname(db_path) or "."
             url = URL.create("sqlite", database=db_path)
             kwargs = {"connect_args": {"check_same_thread": False}}  # 引擎池跨线程复用连接
         else:
@@ -85,8 +87,15 @@ class BaseRepository(ABC, Generic[RowT, DomainT]):
             )
             kwargs = {}
 
+        # create_engine 本身不连库（SQLAlchemy 惰性），真正的 I/O 只发生在
+        # init() 的建表与后续读写——构造保持零副作用，schema 引导交给
+        # lifespan 启动（main.py）；生产接 Alembic 时替换的正是 init()
         self._engine = create_engine(url, **kwargs)
-        # 模板从简：建表幂等，无迁移框架；生产接 Alembic
+
+    def init(self) -> None:
+        """schema 引导：sqlite 目录 + 幂等建表。由 lifespan 启动调用（单元测试显式调用）。"""
+        if self._backend == "sqlite":
+            os.makedirs(self._sqlite_dir, exist_ok=True)
         ModelBase.metadata.create_all(self._engine)
 
     @contextmanager

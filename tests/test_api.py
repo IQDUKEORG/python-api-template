@@ -46,6 +46,7 @@ class _RepoTestCase(unittest.TestCase):
         self.addCleanup(tmp.cleanup)  # LIFO：最后才跑
         self.db_path = os.path.join(tmp.name, "test.db")
         self.repo = UserRepository(backend="sqlite", db_path=self.db_path)
+        self.repo.init()  # 单测不经 lifespan，显式引导 schema（幂等）
         # 连接必须先关再删目录：Windows 上文件被占用时 TemporaryDirectory 删不掉
         self.addCleanup(self.repo.close)
 
@@ -210,11 +211,14 @@ class ResponseMappingTest(_RepoTestCase):
 
 
 class RouteApiTest(_RepoTestCase):
-    """路由只做传输：解析 DTO → 调边界 → 映射结果；app 工厂绑定独立仓储。"""
+    """路由只做传输：解析 DTO → 调服务 → 映射结果；app 工厂绑定独立仓储。"""
 
     def setUp(self):
         super().setUp()
-        self.client = TestClient(create_app(self.repo))
+        # with 进入才触发 lifespan：启动建表、关停收尾——顺带把 lifespan 路径纳入测试
+        client_cm = TestClient(create_app(self.repo))
+        self.addCleanup(client_cm.__exit__, None, None, None)
+        self.client = client_cm.__enter__()
 
     def test_registration_api_flow(self):
         created = self.client.post("/users", json={"username": "张三", "age": 20})
@@ -307,6 +311,7 @@ class GenericRepositoryTest(unittest.TestCase):
         self.addCleanup(tmp.cleanup)  # LIFO：最后才跑
         self.db_path = os.path.join(tmp.name, "test.db")
         self.repo = NoteRepository(backend="sqlite", db_path=self.db_path)
+        self.repo.init()  # 单测不经 lifespan，显式引导 schema（幂等）
         # 连接必须先关再删目录：Windows 上文件被占用时 TemporaryDirectory 删不掉
         self.addCleanup(self.repo.close)
 
@@ -337,7 +342,9 @@ class TraceCorrelationTest(_RepoTestCase):
 
     def setUp(self):
         super().setUp()
-        self.client = TestClient(create_app(self.repo))
+        client_cm = TestClient(create_app(self.repo))
+        self.addCleanup(client_cm.__exit__, None, None, None)
+        self.client = client_cm.__enter__()
 
     def test_every_response_carries_trace_id(self):
         incoming = "test-trace-" + uuid.uuid4().hex[:8]

@@ -10,7 +10,6 @@ AGENTS.md 边界红线 1/2/8，由 tests 的源码守卫钉住）。
 
 from __future__ import annotations
 
-import atexit
 import os
 from contextlib import asynccontextmanager
 
@@ -28,8 +27,9 @@ configure_logging()
 def create_app(repo: UserRepository) -> FastAPI:
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
+        repo.init()   # 启动期 schema 引导：幂等建表；生产接 Alembic 的替换点
         yield
-        repo.close()  # uvicorn 关停时收尾，不留悬挂连接
+        repo.close()  # 关停收尾，不留悬挂连接
 
     web = FastAPI(title="chain-executor python api template", lifespan=lifespan)
 
@@ -56,9 +56,6 @@ REPO = UserRepository(
     database=os.environ.get("APP_DB_NAME", ""),
 )
 app = create_app(REPO)
-# 模块被非 uvicorn 方式导入（脚本 / 测试 / REPL）时也能收尾；close 幂等，
-# 与 lifespan 的关停收尾不冲突
-atexit.register(REPO.close)
 
 if __name__ == "__main__":
     uvicorn.run(app, host="127.0.0.1", port=8000)
