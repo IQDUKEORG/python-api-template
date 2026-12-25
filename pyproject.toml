@@ -1,0 +1,22 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "python-api-template"
+version = "0.1.0"
+description = "chain_executor 作为业务代码唯一边界的 FastAPI 服务模板"
+readme = "README.md"
+requires-python = ">=3.9"
+dependencies = [
+    "fastapi",
+    "uvicorn",
+    "chain-executor",
+]
+
+[project.optional-dependencies]
+# TestClient 依赖 httpx2（starlette 1.11 起 httpx 路径已弃用）；仅跑测试需要
+test = ["httpx2"]
+
+[tool.setuptools.packages.find]
+include = ["app*"]

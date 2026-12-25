@@ -1,0 +1,94 @@
+# python-api-template AI 编码规范（强制）
+
+适用范围：本仓库（`python-api-template/`）的一切 AI 辅助改动。
+优先级：本文件 > 本仓库 README > 通用编码习惯。条款与需求冲突时，停下来向维护者确认，禁止绕过实现。
+
+本文件是 chain-executor 四语言框架 AGENTS.md 的**姊妹篇，不是逐字副本**：四个语言
+仓库是同一制品的移植，故逐字共用一份规范；本仓库是**使用**框架的业务服务模板
+（不同制品），执行器内部语义（步骤时序 / 短路 / 钩子契约）在此没有指涉对象，
+已由 `../python/` 仓库的测试钉住。本文件钉的是模板自身的架构契约——
+**chain_executor 是业务代码的唯一边界**。本文件继承的是框架规范的文化——
+executable spec、诚实文档、注释只写 WHY。
+禁止把本文件"修复"成框架规范的副本（对齐 `../web/AGENTS.md` 的姊妹篇先例）。
+
+语义基准：`chain_executor` (Python) 1.x，源码在 `../python/`，本地安装方式见 README。
+
+---
+
+## 1. 边界红线（架构契约，违反即 bug）
+
+以下语义已被测试钉住。要改语义：先改测试、说明理由、经维护者确认，否则禁止。
+
+1. **业务入口只经链边界**：路由 handler 禁止直呼仓储实例或业务函数，一切业务
+   操作经 `app/chains.py` 的入口函数组链执行，以 `ChainResult` 交还传输层。
+   钉住：`BoundaryGuardTest.test_route_handlers_stay_on_chain_boundary`。
+2. **业务异常不进传输层**：框架已把步骤异常收敛进结果对象，路由禁止 try/except
+   包裹业务调用——再包一层即边界破坏，也违反框架规范 2.5（为不可能发生的场景
+   写防御代码）。钉住：`BoundaryGuardTest.test_route_handlers_stay_on_chain_boundary`。
+3. **失败映射单向透传**：`!is_success` → 400 + `error_message` 原文；禁止翻译、
+   改写、拼接错误口径（框架 5.3 对齐）。钉住：responses 与路由行为用例。
+4. **查询缺失如实 None**：读操作未命中 → 成功结果 `data=None`，由 `responses.py`
+   转译 404；禁止把「未找到」记为链路错误（框架 1.8 对齐）。
+   钉住：`find_user` 行为用例。
+5. **useTransaction 非真事务**：真实事务边界写在仓储 `save()` / action 内部；
+   文档与注释不得宣称框架提供自动回滚（框架 1.7 对齐）。
+   钉住：事务异常行为用例。
+6. **一请求一链一实例**：执行器一次性、非线程安全，入口函数每次调用新建链，
+   禁止模块级共享执行器实例（框架红线 6 对齐）。
+   钉住：`BoundaryGuardTest.test_chains_build_executor_per_call`。
+7. **业务核心零传输依赖**：`app/chains.py` / `models.py` / `repo.py` /
+   `responses.py` 只依赖标准库 + `chain_executor`；fastapi / pydantic / uvicorn /
+   httpx / httpx2 只准出现在 `main.py` 与 `tests/`。
+   钉住：`BoundaryGuardTest.test_business_core_imports_no_transport_stack`。
+
+## 2. 分层职责
+
+- `main.py` 传输层：请求 DTO 解析、装配、调边界、映射结果。不含业务规则。
+- `chains.py` 业务边界：唯一的业务入口；构造领域模型、编排步骤、注册服务。
+- `repo.py` 仓储：数据存取 + 真实事务边界所在。演示实现为内存 dict（带锁：
+  FastAPI 同步路由跑在线程池里，并发请求真实存在，不算防御性代码）。
+- `responses.py` 结果映射：`ChainResult` → (状态码, 响应体) 的纯函数，
+  不 import 任何 Web 框架，可在无 HTTP 环境下单测。
+- 状态码口径：200/201 业务成功（查询/创建）；400 业务链失败（`error_message`
+  原文）；404 查询未命中（业务如实 `None` 后在此转译）；422 请求不合法
+  （FastAPI DTO 解析失败，请求未进业务边界）。
+
+## 3. 文档诚实条款
+
+1. README 必须保留「注意事项 / 限制」章节，至少如实声明：useTransaction 非真
+   事务、执行器非线程安全（一请求一链）、内存仓储仅演示、chain-executor 的
+   实际安装状态以 `../python/` 仓库为准。
+2. 禁止营销话术（框架 3.2 对齐）：每条能力声明必须有本仓库可运行测试背书。
+
+## 4. 测试条款
+
+1. 测试是 executable spec：第 1 节每条红线都要有对应断言测试或源码守卫测试；
+   新增边界约束先写测试。
+2. 提交前实际运行并通过：
+   `PYTHONPATH=. python -m unittest discover -s tests -v`
+   （TestClient 依赖 httpx2，装法见 pyproject 的 `test` extra 与 README。）
+3. 测试名描述行为，禁止编号命名；禁止演示冒充测试（框架 4.2 / 4.3 对齐）。
+4. 本地无法验证时（缺依赖、缺环境），提交说明必须显式声明。
+
+## 5. 代码风格
+
+1. 注释只写 WHY：隐藏约束、反直觉语义、边界纪律的依据；禁止 WHAT 式逐行注释。
+2. 错误信息口径透传：业务失败的 message 原文进入 HTTP 响应，不加前缀、不改写。
+3. 新业务操作按三步落地：`chains.py` 入口函数（组链）→ `responses.py` 映射 →
+   `main.py` 路由，并按第 1 节补对应测试。
+
+## 6. 与框架仓库的关系
+
+1. 本仓库不复制框架源码，只经包管理引用 `chain_executor`；禁止 vendor 进本仓库。
+2. 执行器语义以 `../python/` 仓库为准；其 API 变更时本模板跟随适配，
+   不在此复刻语义测试。
+3. 本文件独立演化；框架规范（顶层 AGENTS.md）的修改不自动适用于本仓库，
+   反之亦然。
+
+## 7. 提交前 checklist
+
+- [ ] `PYTHONPATH=. python -m unittest discover -s tests -v` 全绿
+- [ ] 业务核心未新增第三方依赖（第 1 节第 7 条守卫通过）
+- [ ] README 限制章节仍准确；新限制已写入
+- [ ] 路由未绕过链边界（守卫通过）；新操作三步齐全且有测试
+- [ ] 构建产物未入库，`git status` 干净
