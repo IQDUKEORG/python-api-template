@@ -17,6 +17,9 @@ dependencies = [
 [project.optional-dependencies]
 # TestClient 依赖 httpx2（starlette 1.11 起 httpx 路径已弃用）；仅跑测试需要
 test = ["httpx2"]
+# 数据库驱动按需安装；不装也能跑默认 SQLite（驱动懒加载，见 app/repo.py）
+mysql = ["pymysql"]
+postgresql = ["psycopg[binary]"]
 
 [tool.setuptools.packages.find]
 include = ["app*"]

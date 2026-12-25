@@ -42,7 +42,7 @@ class _RepoTestCase(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)  # LIFO：最后才跑
         self.db_path = os.path.join(tmp.name, "test.db")
-        self.repo = UserRepository(self.db_path)
+        self.repo = UserRepository(backend="sqlite", db_path=self.db_path)
         # 连接必须先关再删目录：Windows 上文件被占用时 TemporaryDirectory 删不掉
         self.addCleanup(self.repo.close)
 
@@ -107,7 +107,7 @@ class ChainBoundaryTest(_RepoTestCase):
         user_id = result.data.id
         self.repo.close()
 
-        reopened = UserRepository(self.db_path)
+        reopened = UserRepository(backend="sqlite", db_path=self.db_path)
 
         self.assertEqual(1, len(reopened))
         found = find_user(reopened, user_id)
@@ -210,6 +210,20 @@ class RouteApiTest(_RepoTestCase):
 
         self.assertEqual(422, response.status_code)
         self.assertEqual(before, len(self.repo))  # 请求没进业务边界，什么都没创建
+
+
+class BackendSelectionTest(unittest.TestCase):
+    """后端选择在系统边界显式失败，禁止静默回退到 SQLite（框架 1.10 精神）。"""
+
+    def test_unknown_backend_fails_explicitly(self):
+        with self.assertRaises(ValueError):
+            UserRepository(backend="oracle")
+
+    def test_network_backends_require_database_name(self):
+        with self.assertRaises(ValueError):
+            UserRepository(backend="mysql")
+        with self.assertRaises(ValueError):
+            UserRepository(backend="postgresql")
 
 
 class TraceCorrelationTest(_RepoTestCase):

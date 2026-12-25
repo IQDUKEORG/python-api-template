@@ -49,6 +49,9 @@ tests/
 
 ```bash
 pip install -e ../python -e ".[test]"
+# 需要 MySQL 或 PostgreSQL 时（驱动可选，不装也能跑默认 SQLite）：
+pip install ".[mysql]"          # PyMySQL
+pip install ".[postgresql]"     # psycopg[binary]
 ```
 
 若 chain-executor 已发布到 PyPI，也可先 `pip install chain-executor` 再
@@ -63,6 +66,30 @@ python -m app.main
 
 APP_LOG_LEVEL=DEBUG uvicorn app.main:app --reload   # DEBUG 可看每步链路明细
 ```
+
+## 数据库配置
+
+默认 SQLite（零依赖，落 `data/app.db`）。MySQL / PostgreSQL 经可选驱动支持，
+驱动在 `repo.py` 内懒加载——不装驱动也能跑 SQLite（框架规范 2.1 的可选依赖 +
+懒加载桥接范式）。装配时经环境变量选择（`main.py` 读取）：
+
+| 环境变量 | 说明 | 默认 |
+|----------|------|------|
+| `APP_DB_BACKEND` | sqlite / mysql / postgresql | sqlite |
+| `APP_DB_PATH` | SQLite 文件路径 | data/app.db |
+| `APP_DB_HOST` / `APP_DB_PORT` | 网络后端地址 | 127.0.0.1 / 驱动默认端口 |
+| `APP_DB_USER` / `APP_DB_PASSWORD` | 认证 | 空 |
+| `APP_DB_NAME` | 库名（网络后端必填，缺省显式报错） | 空 |
+
+```bash
+APP_DB_BACKEND=mysql APP_DB_NAME=chain_demo APP_DB_USER=root APP_DB_PASSWORD=secret uvicorn app.main:app
+```
+
+三后端共用同一份 `UserRepository`：占位符（`?` / `%s`）、DDL（AUTO_INCREMENT /
+BIGSERIAL / utf8mb4）、自增 id 取回（`lastrowid` / `RETURNING id`）的差异全部
+收在 `repo.py`——`chains.py` / `responses.py` / `models.py` 零改动，这是红线 8
+「换数据库只动 repo.py」的兑现。真实事务边界（显式 commit / rollback）三后端
+语义一致；`username UNIQUE`（MySQL 侧 InnoDB + utf8mb4）兜底重名。
 
 试一下：
 
@@ -80,7 +107,7 @@ curl http://127.0.0.1:8000/users/1
 PYTHONPATH=. python -m unittest discover -s tests -v
 ```
 
-22 个用例：行为用例（链边界 / 映射 / 路由 / 持久化 / 日志口径 / 追踪关联）+ 源码守卫（边界红线）。
+24 个用例：行为用例（链边界 / 映射 / 路由 / 持久化 / 日志口径 / 追踪关联 / 后端选择）+ 源码守卫（边界红线）。
 
 ## 日志
 
@@ -130,9 +157,15 @@ trace id 只做关联，禁止参与业务分支（红线 9）。生产接 OpenT
 - **执行器非线程安全，一请求一链**。每个请求经 `chains.py` 入口新建执行器实例，
   用完即弃；禁止模块级共享执行器（有源码守卫）。仓储的锁只守护共享连接的串行
   访问，不改变执行器的这一限制。
-- **SQLite 仓储是模板取舍**：单连接 + 锁、无迁移框架（建表语句幂等）、默认落
-  `data/app.db`（相对启动目录）。生产高并发/多副本应换连接池或每请求会话并自带
-  事务边界；换数据库只动 `repo.py`（守卫钉住 SQL 不出仓储层）。
+- **SQLite 是全量实测的后端**：24 个用例中的持久化、约束回滚、事务短路均在
+  SQLite 上验证。**MySQL / PostgreSQL 的真实连通未本地实测**（本机无服务端）
+  ——已验证的是后端选择与参数校验的显式报错；事务语义按三驱动文档（默认关闭
+  自动提交 → 显式 commit / rollback）实现。接入生产前请对目标服务端先跑一遍
+  注册/查询冒烟。
+- **SQLite 单连接 + 锁是模板取舍**：无迁移框架（建表语句幂等）、默认落
+  `data/app.db`（相对启动目录）；连接层无连接池 / 自动重连，MySQL 空闲断连
+  等生产问题应在替换为连接池 / 每请求会话时解决。换数据库只动 `repo.py`
+  （守卫钉住 SQL 不出仓储层）。
 - **`chain-executor` 的安装以 `../python/` 仓库为准**。本模板依赖它但未锁定具体版本。
 - **本模板未发布 PyPI**，仅作为工作区内的参考实现 / 起步模板。
 

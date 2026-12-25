@@ -58,9 +58,10 @@ executable spec、诚实文档、注释只写 WHY。
 - `logging_config.py` 日志装配：控制台 + 滚动文件，级别由 `APP_LOG_LEVEL` 控制。
 - `tracing.py` 追踪上下文：ContextVar 保存每请求 trace id，logging 过滤器注入
   日志字段；业务步骤需外呼透传时可读 `current_trace_id()`，但不做业务分支。
-- `repo.py` 仓储：数据存取 + 真实事务边界所在（``with conn`` 提交/回滚）。
-  模板用 SQLite（标准库，零第三方依赖）单连接 + 锁；生产高并发/多副本换
-  连接池或每请求会话，仍自带真实事务边界。
+- `repo.py` 仓储：数据存取 + 真实事务边界所在（显式 commit / rollback）。
+  三后端（sqlite / mysql / postgresql）共用同一实现，占位符 / DDL / 自增 id
+  取回的差异收在本文件；驱动懒加载（框架 2.1 范式）。模板用单连接 + 锁；
+  生产高并发/多副本换连接池或每请求会话，仍自带真实事务边界。
 - `responses.py` 结果映射：`ChainResult` → (状态码, 响应体) 的纯函数，
   不 import 任何 Web 框架，可在无 HTTP 环境下单测。
 - 状态码口径：200/201 业务成功（查询/创建）；400 业务链失败（`error_message`
@@ -71,7 +72,8 @@ executable spec、诚实文档、注释只写 WHY。
 
 1. README 必须保留「注意事项 / 限制」章节，至少如实声明：useTransaction 非真
    事务、执行器非线程安全（一请求一链）、SQLite 仓储的取舍（单连接+锁、无迁移
-   框架）、chain-executor 的实际安装状态以 `../python/` 仓库为准。
+   框架）、MySQL / PostgreSQL 的真实连通未本地实测（只验证显式报错路径）、
+   chain-executor 的实际安装状态以 `../python/` 仓库为准。
 2. 禁止营销话术（框架 3.2 对齐）：每条能力声明必须有本仓库可运行测试背书。
 
 ## 4. 测试条款

@@ -12,6 +12,7 @@
 from __future__ import annotations
 
 import atexit
+import os
 from contextlib import asynccontextmanager
 
 import uvicorn
@@ -65,7 +66,15 @@ def create_app(repo: UserRepository) -> FastAPI:
     return web
 
 
-REPO = UserRepository()
+REPO = UserRepository(
+    backend=os.environ.get("APP_DB_BACKEND", "sqlite"),
+    db_path=os.environ.get("APP_DB_PATH", os.path.join("data", "app.db")),
+    host=os.environ.get("APP_DB_HOST", "127.0.0.1"),
+    port=int(os.environ.get("APP_DB_PORT", "0")),
+    user=os.environ.get("APP_DB_USER", ""),
+    password=os.environ.get("APP_DB_PASSWORD", ""),
+    database=os.environ.get("APP_DB_NAME", ""),
+)
 app = create_app(REPO)
 # 模块被非 uvicorn 方式导入（脚本 / 测试 / REPL）时也能收尾；close 幂等，
 # 与 lifespan 的关停收尾不冲突
